@@ -131,7 +131,7 @@ def _rule_ok(r, hw, sw):
 class EcuProfile:
     name: str
     txid: int                       # diagnostic request CAN ID
-    bus: str                        # physical diagnostic bus: HS-CAN or MS-CAN
+    bus: str                        # physical diagnostic bus: HS-CAN, MS-CAN or I-CAN
     rxid: Optional[int] = None      # response ID; default txid + 8 (Ford)
     aliases: tuple = ()             # short names, e.g. ("BCM",) — for CLI select
     # DIDs read (report only) at flash time; F111 drives SBL+secret selection.
@@ -607,6 +607,36 @@ ECUS = {
         secrets=(SecretRule("", None, "50C86A49F1"),),
         sbls=(SblRule("", "F1ET-14F567-HA.vbf"),),
         finalize=True,
+    ),
+    0x725: EcuProfile(
+        name="WACM (wireless accessory charging)", txid=0x725, bus="I-CAN",
+        aliases=("WACM", "WCM"),
+        # Kuga MK3 / CX482 part, first read on the bench (can3, 500 kbit),
+        # 2026-12-21; on the bench wired to can2 since 2026-12-22 (the I-CAN
+        # slot in BUS_DEFAULT_IFACES maps to can2; in-vehicle this module is
+        # on MS-CAN). Functional
+        # 7DF and physical 0x725 -> 0x72D, padding 0xCC. Live identity:
+        #   F188 NL1T-14G583-AD  F124 NL1T-14G584-AA  F111 NL1T-14G588-AA
+        #   F113 NL1T-19J235-AD  F110 DSNL1T-19J235-AD  F1E0 PXNL1T-19J235-AD
+        # F120/F125/F108/F10A/F190 answer NRC 31, so they are not read.
+        # Config DE00..DE04 read in the default session. The defs DB has only
+        # the sibling spec DSNL1T-19J235-AE (85 DIDs, 79 answer on this AD
+        # module, decoded values look sane). Writes need 10 03 + 27 03, and
+        # 27 03 returns a 16-byte seed and takes a 16-byte key: the CGEA "zaCK"
+        # HMAC-SHA1 app keygen (cgea_seckey.key_app). The LGE application builds
+        # "zaCK"+seed at 0xA007B0A4 (NL1T-14G583-AD) and compares digest[4:20].
+        # The 12-byte secret is the XOR of two flash constants (0x800BE7D2 and
+        # 0x800BE7DE, read by 0xA009913A). Unlocked live 2026-12-21 (67 04),
+        # then 2E DE01 accepted; re-verified on can2 2026-12-22 (seed
+        # aa18b235... -> key b2c8bb5a..., 27 04 -> 67 04). No lockout
+        # (MDX FALSE_ACCESS_ATTEMPTS 0). The seed sequence restarts identically
+        # after every reset (aa18b235..).
+        # 27 01 (programming) is served by the BOOTLOADER after 10 02 (50 02 00
+        # 19 01 F4): 16-byte random seed, 18-byte key (cgea_pbl form), no
+        # lockout, secret unknown (not in the app VBF). No level-1 rule, no SBL.
+        secrets=(SecretRule("NL1T-14G588", 3, "42C548FA4EA4E23B24CB117A",
+                            algo="cgea_app"),),
+        ident_dids=("F188", "F124", "F111", "F113", "F110", "F1E0", "F18C", "F17F"),
     ),
     0x7D0: EcuProfile(
         name="APIM", txid=0x7D0, bus="HS-CAN",

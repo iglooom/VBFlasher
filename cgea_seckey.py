@@ -69,6 +69,9 @@ VECTORS = [
      "6f183043aa6c98ac50fef86d3b71811a", "901e3e4b76da194571e2e080bc5cbdf351b7"),
     ("cgea_pbl", SECRET_L1, "10524001e531f401321d4f667bfae457",
      "7325a3e9ca302318920e25ed70680f93808f"),
+    # WACM NL1T-14G588 (LGE, 0x725) level 3, live 2026-12-21 (67 04)
+    ("cgea_app", bytes.fromhex("42C548FA4EA4E23B24CB117A"),
+     "0e537a10a25bc09d64ad573d51bed86e", "de7bc5df960083f61ae626afa14f367e"),
 ]
 
 

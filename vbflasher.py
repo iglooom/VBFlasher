@@ -319,6 +319,8 @@ def read_identity(ecu, profile, wake_tries=8, wake_timeout=0.5):
               "F10A": "ECU cal-config part (F10A)",
               "F111": "hardware/Core Assembly (F111)",
               "F113": "core assembly (F113)", "F18C": "ECU serial (F18C)",
+              "F110": "diag spec (F110)", "F1E0": "PDX part (F1E0)",
+              "F17F": "Ford ESN (F17F)",
               "F190": "VIN (F190)", "F91": "ext hardware (F191)"}
     reasons = {}
     for did in profile.ident_dids:
@@ -2004,6 +2006,82 @@ def do_readdid(args):
             print(_hexdump(payload, indent="      "))
 
 
+def _pick_definition(db, profile, ecu, args):
+    """Module definition for `config`: --def ID, else the best candidate for
+    the profile address and the module's live F110 spec part number."""
+    if getattr(args, "def_id", None) is not None:
+        hit = db._mods("id=?", (args.def_id,), "--def")
+        if not hit:
+            raise SystemExit(f"--def {args.def_id}: no such definition")
+        return hit[0]
+    payload, _, _ = _read_did(ecu, "F110", args.timeout)
+    f110 = payload.decode("ascii", "replace").strip("\x00 ") if payload else None
+    cands = db.candidates(profile.txid, f110)
+    if not cands:
+        raise SystemExit(f"no definition for 0x{profile.txid:03X} (F110 {f110 or '-'}) "
+                         "in the defs DB; use readdid for raw values")
+    return cands[0]
+
+
+def do_config(args):
+    """Read a module's configuration DIDs (writable DE00..DEFF) and decode them
+    field by field with the definitions DB. Read-only; --save writes the raw
+    payloads as a UCDS Direct Configuration XML."""
+    if _selector_is_all(args.ecu):
+        raise SystemExit("config reads one module at a time; ALL is not supported")
+    import defs as defs_mod
+    db = defs_mod.Defs()
+    if not db.ok:
+        raise SystemExit(f"definitions DB not found: {db.path}")
+    want = []
+    for did in args.did:
+        d = _norm_did(did)
+        if d is None:
+            raise SystemExit(f"{did}: not a 2-byte DID (expected 4 hex digits)")
+        want.append(int(d, 16))
+    profile, ecu = _connect_by_selector(args)
+    print(f"== {profile.name}  tx=0x{profile.txid:03X} rx=0x{ecu.rxid:03X} ==")
+    ecu.wake(tries=getattr(args, "wake_tries", 8),
+             timeout=getattr(args, "wake_timeout", 0.5))
+    _session_and_unlock(args, profile, ecu)
+    mdef = _pick_definition(db, profile, ecu, args)
+    print(f"   definition: {mdef.label()}")
+    table = db.dids(mdef.id)
+    if want:
+        sel = [table.get(d) or defs_mod.DidDef(d, "(not in definition)", None, None, [])
+               for d in want]
+    elif args.all:
+        sel = list(table.values())
+    else:
+        sel = [d for d in table.values() if d.is_config]
+    if not sel:
+        print("   the definition lists no configuration DIDs (try --all)")
+        return 1
+    got = {}
+    for dd in sel:
+        d = f"{dd.did:04X}"
+        payload, err, _ = _read_did(ecu, d, args.timeout)
+        tag = " [config]" if dd.is_config else (" [writable]" if dd.writable else "")
+        if err:
+            print(f"\n   {d} {dd.name}{tag}: {err}")
+            continue
+        got[dd.did] = payload
+        size = f"{len(payload)} bytes"
+        if dd.size is not None and dd.size != len(payload):
+            size += f", definition says {dd.size}!"
+        print(f"\n   {d} {dd.name}{tag}  ({size})  {payload.hex().upper()}")
+        for f in dd.fields:
+            print(f"      {f.position(len(payload)):<13} {f.name}: {f.display(payload)}")
+    print(f"\n   read {len(got)}/{len(sel)} DID(s)")
+    if args.save:
+        if not got:
+            raise SystemExit("nothing read; --save skipped")
+        module = profile.aliases[0] if profile.aliases else f"{profile.txid:03X}"
+        defs_mod.save_direct_xml(args.save, module, got)
+        print(f"   saved {len(got)} DID(s) to {args.save}")
+    return 0
+
+
 # NRCs that mean "the session / security context was lost" (S3 timeout, a
 # module reset): re-run the --session/--unlock preamble once and retry.
 _CONTEXT_LOST_NRC = (0x33, 0x7E, 0x7F)
@@ -2968,7 +3046,7 @@ def selftest():
         _actual_ms == _expected_ms
         and all(ecu_db.ECUS[x].default_iface() == "can1" for x in _actual_ms),
         f"actual={sorted(hex(x) for x in _actual_ms)}")
-    _expected_ic = set()           # no module registered on I-CAN at present
+    _expected_ic = {0x725}         # WACM: bench on can2
     _actual_ic = {txid for txid, p in ecu_db.ECUS.items() if p.bus == "I-CAN"}
     chk("all registered I-CAN modules default to can2",
         _actual_ic == _expected_ic
@@ -2998,8 +3076,8 @@ def selftest():
             chk("read-only ALL skips an absent I-CAN interface",
                 _all_iface_fn(None, optional=True) == ["can0", "can1"])
             os.path.exists = lambda p: True if p.startswith("/sys/class/net/") else _real_exists(p)
-            # No real module is registered on I-CAN today: register a stand-in
-            # so the optional-bus path keeps its coverage.
+            # WACM is the one real I-CAN module (can2); keep a stand-in probe
+            # too so the optional-bus path is not tied to that one profile.
             _ic_probe = ecu_db.EcuProfile(name="selftest I-CAN", txid=0x7FE, bus="I-CAN")
             ecu_db.ECUS[0x7FE] = _ic_probe
             try:
@@ -3013,8 +3091,14 @@ def selftest():
             finally:
                 ecu_db.ECUS.pop(0x7FE, None)
             globals()["_iface_usable"] = lambda i: True
-            chk("read-only ALL without I-CAN modules stays on can0/can1",
-                _all_iface_fn(None, optional=True) == ["can0", "can1"])
+            _ic_saved = {k: v for k, v in ecu_db.ECUS.items() if v.bus == "I-CAN"}
+            for k in _ic_saved:
+                ecu_db.ECUS.pop(k)
+            try:
+                chk("read-only ALL without I-CAN modules stays on can0/can1",
+                    _all_iface_fn(None, optional=True) == ["can0", "can1"])
+            finally:
+                ecu_db.ECUS.update(_ic_saved)
             globals()["_iface_usable"] = lambda i: i != "can1"
             chk("ALL skips a DOWN core interface and uses what is up",
                 _all_iface_fn(None) == ["can0"])
@@ -3165,7 +3249,7 @@ def selftest():
     _cm = _completion_model(build_parser())
     chk("completion model lists every subcommand",
         set(_cm["subcmds"]) >= {"flash", "info", "verify", "ident", "readdid",
-                                "writedid", "dtc", "cleardtc", "reset",
+                                "writedid", "config", "dtc", "cleardtc", "reset",
                                 "silence", "memread", "memwrite", "list",
                                 "completion"})
     chk("ecu-first subcommands detected",
@@ -3966,7 +4050,7 @@ def selftest():
     import contextlib
     saved = sys.argv[:]
     try:
-        for cmd in ("info", "verify", "ident", "readdid", "writedid", "dtc",
+        for cmd in ("info", "verify", "ident", "readdid", "writedid", "config", "dtc",
                     "cleardtc", "reset", "silence", "memread", "memwrite",
                     "backup", "completion", "flash", "list"):
             sys.argv = ["x", cmd, "--help"]
@@ -4293,6 +4377,26 @@ def build_parser():
                         "(default: physical via ISO-TP)")
 
     s = add_ecu_diag_parser(
+        "config", "read + decode a module's configuration DIDs (DExx) via the "
+                  "definitions DB; read-only")
+    s.add_argument("did", nargs="*", metavar="DID",
+                   help="only these DIDs (default: every writable DE00..DEFF "
+                        "the definition lists)")
+    s.add_argument("--all", action="store_true",
+                   help="read every DID the definition lists, not only config")
+    s.add_argument("--def", dest="def_id", type=int, default=None, metavar="ID",
+                   help="definition id to decode with (default: best match for "
+                        "the live F110; the chosen one is printed)")
+    s.add_argument("--session", type=lambda x: int(x, 0), default=None,
+                   help="enter diagnosticSession first (default: stay in the "
+                        "default session)")
+    s.add_argument("--timeout", type=float, default=5.0,
+                   help="per-DID response timeout in seconds (default 5)")
+    s.add_argument("--save", default=None, metavar="XML",
+                   help="also write the raw payloads as a UCDS Direct "
+                        "Configuration XML")
+
+    s = add_ecu_diag_parser(
         "routine", "run a RoutineControl (31) routine, e.g. the ABS CCC learn")
     s.add_argument("routine", nargs="+", metavar="RID",
                    help="2-byte routine id(s) in hex, run in order with "
@@ -4599,6 +4703,7 @@ def main():
         args.execute = not args.dry_run
     return {"info": do_info, "verify": do_verify, "ident": do_ident,
             "readdid": do_readdid, "writedid": do_writedid,
+            "config": do_config,
             "routine": do_routine,
             "dtc": do_dtc, "cleardtc": do_cleardtc, "reset": do_reset,
             "silence": do_silence,

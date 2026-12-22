@@ -180,6 +180,9 @@ vbflasher readdid IPMA 41BB --poll 1 --changes      # watch a DID: one timestamp
 vbflasher readdid IPMA 41BB --poll 1 --until 0205   # ...and stop when it reads 02 05
 vbflasher writedid BCM DE01 01A0FF        # write a DID (2E) from hex (asks y/N)
 vbflasher writedid PCM F1AB 0011 --session 0x03 --unlock  # some DIDs need session+auth
+vbflasher config WACM                     # read + decode the config DIDs (DExx) via the defs DB
+vbflasher config WACM --all               # ...every DID the definition lists (live data too)
+vbflasher config WACM DE02 --save wacm.xml  # chosen DIDs; save as UCDS Direct Configuration XML
 
 # RoutineControl (31) — several ids run in order, --wait s apart, TesterPresent kept up
 # (ready-made module procedures: see "Service procedures" below)
@@ -847,8 +850,16 @@ Append one `EcuProfile` to `ECUS` in `ecu_db.py` — nothing else changes:
 ```
 
 Registered today (`vbflasher list`): IPMA 0x706, GWM 0x716, IPC 0x720,
-BCM 0x726, ACM 0x727, PSCM 0x730, DEATC/HVAC 0x733, HCM 0x734, RCM 0x737, ABS 0x760, CCM 0x764,
-FCDIM 0x7A5, APIM 0x7D0, PCM 0x7E0, TCM 0x7E1.
+WACM 0x725, BCM 0x726, ACM 0x727, PSCM 0x730, DEATC/HVAC 0x733, HCM 0x734, RCM 0x737, ABS 0x760, CCM 0x764,
+FCDIM 0x7A5, FCIM 0x7A7, APIM 0x7D0, PCM 0x7E0, TCM 0x7E1.
+
+WACM 0x725 (NL1T-14G588, Kuga MK3 wireless charger; bench on `can2`, `I-CAN`
+mapping): `ident`, `dtc`, `readdid` and `config` work in the default session.
+The LGE application's level-3 unlock is the CGEA `zaCK` HMAC-SHA1 keygen with
+the 12-byte secret `42C548FA4EA4E23B24CB117A` (`cgea_app`), live-proven
+`27 04 -> 67 04` (re-verified on `can2` 2026-12-22), so `readdid --session 0x03
+--sec-level 3` and config writes work. No programming-level secret or SBL is
+registered yet.
 
 After adding a module, extend the MS-CAN set in `--selftest` if it lives on
 MS-CAN, add a `.tests/test_*.py` for anything capture-derived, and regenerate the
@@ -876,6 +887,7 @@ python3 -m unittest discover -s .tests           # capture regressions + CLI flo
 | `test_abs_capture.py` / `test_ccm_capture.py` | secrets, SBL/finalise signatures, `37` CRC echoes from FORScan / UCDS captures |
 | `test_ccm_flash_replay.py` | full CCM flash against a fake ESR bootloader (pending `36`/`37`, erase-before-write); qa45 full/keepEEE/apponly; retained-data gate |
 | `test_hcm_profile.py` | HCM registry, software-keyed SBL/secret selection, bench seed/key pairs, `10 03` pre-unlock order, firmware DID definitions in the defs DB (bench F106 decode), `readdid` |
+| `test_wacm_profile.py` | WACM registry (selectors, I-CAN/can2, no borrowed secret/SBL, ident DIDs), `config` decode of the bench reply, read-only requests, DID filter + `--save` XML, ALL refusal |
 | `test_hvac_profile.py` | HVAC generations, software-keyed SBL/secret, generation guard, keygen vs the GJ5T application (`../HVAC/work/AK.bin`, skips when absent) |
 
 Tests that need OEM VBFs outside the repo (`../ABS/*.vbf`) skip when absent.
