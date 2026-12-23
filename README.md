@@ -19,11 +19,14 @@ IPMA) plus the OEM-derived secret/SBL tables from FoCCCus `ford_c346.cpp`.
 | `ford_brutekey.py` | dictionary attack on an unknown SecurityAccess secret (`--self-test` for the offline proof) |
 | `vbflasher_gui.py` | PySide6 GUI over everything above — see [GUI](#gui) |
 | `gui_backend.py` | Qt-free bus helpers the GUI runs in-process (ident, DID read/write, DTC, reset) |
+| `gui_ops.py` | the GUI's operations without Qt (config, CCC, DIDs, DTCs), used by the web app |
+| `web/` | browser app for DTCs, DIDs, module config and CCC — see [web/README.md](web/README.md) |
+| `vbf_fetch.py` | downloads VBFs by part number from `ids.xtlt.ru` and checks them |
 | `defs.py` | module definitions: pick the DID layouts for a live module, field codec, CCC image, UCDS XML I/O |
 | `defs/vbflasher_defs.sqlite` | generated definition DB (DIDs/fields/enums, DTC text, CCF central config) |
 | `tools/build_defs.py` | rebuilds `defs/vbflasher_defs.sqlite` from `~/Projects/ford/IDSdb/build` |
 | `tools/backup2vbf.py` | rebuilds flashable VBFs from a `backup` directory using OEM VBFs as layout templates (`--layout oem` / `erase`) |
-| `sbl/` | Secondary Bootloader VBFs looked up by the registry (the only VBFs tracked in git) |
+| `sbl/` | Secondary Bootloader VBFs looked up by the registry (the only VBFs tracked in git); one that is missing here is downloaded |
 | `.tests/` | offline unit tests, all CAN transport mocked (git-ignored, local only; see [Tests](#tests)) |
 | `logs/` | per-run trace logs (git-ignored) |
 | `backups/` | default `backup` output (one directory per run, `manifest.json`) |
@@ -253,6 +256,16 @@ Every live run writes its own trace log — `logs/<YYYYMMDD>-<HHMMSS>_<ECU>_<cmd
 (e.g. `logs/20260704-153012_BCM_flash.log`) — so logs never pile into one huge
 file. `--logfile PATH` pins an explicit path (appended); `--logfile ''` disables
 logging entirely.
+
+### `download` — get VBFs by part number
+
+```sh
+vbflasher download DV6T-14C097-AB BM5T-14D360-BB -o ~/vbf
+```
+
+Files come from `https://ids.xtlt.ru` (the IDS file, else the newest FDRS release) and are kept only if the header names
+that part and every CRC is right. An SBL that is not in `sbl/` is downloaded the same way when a command needs it, into
+`~/.cache/vbflasher/vbf`. `VBFLASHER_IDS_URL` points to another service; set it empty to stay offline.
 
 ### `--decompress` — transmit a compressed payload in plain
 

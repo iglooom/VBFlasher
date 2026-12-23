@@ -40,6 +40,7 @@ USAGE
   python3 vbflasher.py flash   APP.vbf CAL.vbf [...] [--iface IFACE]
   python3 vbflasher.py flash   APP.vbf --dry-run          # plan only, no bus
   python3 vbflasher.py flash   APP.vbf --test-sbl         # load+run SBL only
+  python3 vbflasher.py download DV6T-14C097-AB [-o DIR]   # VBF by part number
 """
 import argparse
 import inspect
@@ -58,6 +59,7 @@ LOG_DIR = os.path.join(HERE, "logs")  # one log file per run lands here
 sys.path.insert(0, HERE)
 
 import ecu_db                                            # noqa: E402
+import vbf_fetch                                         # noqa: E402
 import ford_seckey                                       # noqa: E402
 import cgea_seckey                                       # noqa: E402
 from vbf import (Vbf, Ecu, BusQuiet, Keepalive, FlashProgress, download_blocks,  # noqa: E402
@@ -279,6 +281,12 @@ def check_generation(profile, hw, ident, vbfs, force=False):
         print("!! WARNING (--force): " + msg)
 
 
+def download_sbl(name):
+    """Path of an SBL fetched from the part-search service. Raises FetchError."""
+    print(f"   SBL {name} is not on disk; getting it from {vbf_fetch.base_url() or 'nowhere'}")
+    return vbf_fetch.fetch(name)
+
+
 def resolve_sbl(profile, hw, args, sbl_dirs, sw=()):
     """Return (sbl_path, sbl_name, reason). Raises SystemExit if unresolved."""
     if args.sbl:
@@ -293,10 +301,16 @@ def resolve_sbl(profile, hw, args, sbl_dirs, sw=()):
             f"    Specify one with:  --sbl /path/to/SBL.vbf")
     path = find_sbl_file(name, sbl_dirs)
     if not path:
+        try:
+            path = download_sbl(name)
+        except vbf_fetch.FetchError as e:
+            why = e
+    if not path:
         searched = "\n      ".join(sbl_dirs)
         raise SystemExit(
             f"The required SBL '{name}' (selected from {_sel_desc(hw, sw)}) was not "
             f"found on disk.\n    Searched:\n      {searched}\n"
+            f"    Download: {why}\n"
             f"    Place '{name}' in the sbl/ folder, add a folder with "
             f"--sbl-dir, or pass --sbl /path/to/{name}.")
     return path, name, f"selected from {_sel_desc(hw, sw)}"
@@ -1764,6 +1778,10 @@ def do_info(args):
         for x in p:
             print("      " + x)
         print()
+
+
+def do_download(args):
+    raise SystemExit(1 if vbf_fetch.download(args.part, args.outdir) else 0)
 
 
 def do_verify(args):
@@ -4310,6 +4328,11 @@ def build_parser():
         s = sub.add_parser(name, help=f"{name} one or more VBF files")
         s.add_argument("vbf", nargs="+", metavar="FILE")
 
+    s = sub.add_parser("download",
+                       help="download VBFs by part number (CRC and part number checked)")
+    s.add_argument("part", nargs="+", metavar="PART", help="e.g. DV6T-14C097-AB")
+    s.add_argument("-o", "--outdir", default=".", help="where to save them (default: here)")
+
     s = sub.add_parser("list", help="list registered ECUs")
 
     s = sub.add_parser(
@@ -4701,7 +4724,7 @@ def main():
         # Flashing is live by default; the y/N prompt is the gate. --dry-run
         # opts out entirely (opens no socket, transmits nothing).
         args.execute = not args.dry_run
-    return {"info": do_info, "verify": do_verify, "ident": do_ident,
+    return {"info": do_info, "verify": do_verify, "download": do_download, "ident": do_ident,
             "readdid": do_readdid, "writedid": do_writedid,
             "config": do_config,
             "routine": do_routine,
