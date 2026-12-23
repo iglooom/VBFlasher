@@ -53,10 +53,16 @@ CHANGED = QBrush(QColor("#c05000"))
 BAD = QBrush(QColor("#b00020"))
 OKC = QBrush(QColor("#1b7f2a"))
 DIM = QBrush(QColor("#808080"))
+MATCH = QBrush(QColor(255, 200, 0, 90))     # translucent: readable on light and dark themes
 
 
 def hx(b):
     return b.hex().upper() if b is not None else ""
+
+
+def field_matches(f, q):
+    """True when the (lower-case) filter text is in the parameter's name or key."""
+    return bool(q) and q in f"{f.name} {f.key or ''}".lower()
 
 
 def parse_hex(s):
@@ -995,6 +1001,7 @@ class DirectConfigTab(QWidget):
         self.cur = {}             # did -> bytes (edited)
         self.errors = {}
         self.items = {}           # did -> QTreeWidgetItem
+        self.auto_open = set()    # DIDs unfolded by the filter, not by the user
         self.ident = {}
         lay = QVBoxLayout(self)
 
@@ -1044,7 +1051,7 @@ class DirectConfigTab(QWidget):
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("filter: DID / name / field (e.g. batt, TPM, 40)")
         self.filter.setMinimumWidth(240)
-        self.filter.textChanged.connect(self.populate)
+        self.filter.textChanged.connect(self.filter_changed)
         acc.addWidget(self.filter)
         acc.addWidget(QLabel("  read: session"))
         self.rd_sess = QComboBox()
@@ -1195,11 +1202,35 @@ class DirectConfigTab(QWidget):
         self.populate()
 
     # -- tree ----------------------------------------------------------------
+    def _query(self):
+        return self.filter.text().strip().lower()
+
+    def filter_changed(self):
+        """Refilter, unfold the DIDs whose parameters match and show the first match."""
+        for d in self.auto_open:
+            if d in self.items:
+                self.items[d].setExpanded(False)
+        self.auto_open = set()
+        self.populate()
+        q = self._query()
+        first = None
+        for did, it in self.items.items():
+            for i in range(it.childCount()):
+                ch = it.child(i)
+                if field_matches(ch.data(2, ROLE_FIELD)[1], q):
+                    if not it.isExpanded():
+                        it.setExpanded(True)
+                        self.auto_open.add(did)
+                    first = first or ch
+                    break
+        if first is not None:
+            self.tree.scrollToItem(first, QAbstractItemView.ScrollHint.PositionAtCenter)
+
     def shown_dids(self):
         view = self.view.currentIndex()        # 0 config, 1 diagnostic, 2 all
         ds = set(self.cur) | set(self.orig) | set(self.dids)
         out = []
-        q = self.filter.text().strip().lower()
+        q = self._query()
         for d in sorted(ds):
             dd = self.dids.get(d)
             w = dd.writable if dd else d in self.cur and d not in self.orig
@@ -1208,9 +1239,8 @@ class DirectConfigTab(QWidget):
             if view == 1 and (dd is None or w):
                 continue
             if q:
-                hay = f"{d:04x} " + (dd.name.lower() if dd else "") + " " + " ".join(
-                    (f.name + " " + (f.key or "")).lower() for f in (dd.fields if dd else []))
-                if q not in hay:
+                if q not in f"{d:04x} " + (dd.name.lower() if dd else "") and not any(
+                        field_matches(f, q) for f in (dd.fields if dd else [])):
                     continue
             out.append(d)
         return out
@@ -1243,6 +1273,7 @@ class DirectConfigTab(QWidget):
         scroll = self.tree.verticalScrollBar().value()
         self.tree.clear()
         self.items = {}
+        q = self._query()
         for did in self.shown_dids():
             dd = self.dids.get(did)
             it = QTreeWidgetItem([f"{did:04X}  {dd.name if dd else '(not in definition)'}",
@@ -1259,6 +1290,9 @@ class DirectConfigTab(QWidget):
                                           info])
                     ch.setData(2, ROLE_FIELD, (did, f))
                     ch.setToolTip(0, f.name)
+                    if field_matches(f, q):
+                        for c in range(self.tree.columnCount()):
+                            ch.setBackground(c, MATCH)
                     if dd.writable:
                         ch.setFlags(ch.flags() | Qt.ItemFlag.ItemIsEditable)
                         ch.setToolTip(2, "double-click to edit")
@@ -1714,6 +1748,12 @@ class CentralConfigTab(QWidget):
         self._source = None           # backup file the current image came from
         row.addStretch()
         lay.addLayout(row)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("filter: block / parameter / key (e.g. lane, camera, block 5)")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(self.filter_changed)
+        self.auto_open = set()        # blocks unfolded by the filter, not by the user
+        lay.addWidget(self.filter)
         self.info = QLabel("No CCC loaded. Read it from the BCM/IPC (SBL + RequestUpload "
                            "of the 512-byte buffer) or load a UCDS As-Built XML.")
         lay.addWidget(self.info)
@@ -1780,8 +1820,36 @@ class CentralConfigTab(QWidget):
             self.m.log(f"CCF definition: {why} - pick one by hand")
         self.populate()
 
+    def filter_changed(self):
+        """Hide blocks without a match, highlight and unfold the matching parameters."""
+        q = self.filter.text().strip().lower()
+        first = None
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            bno = it.data(0, Qt.ItemDataRole.UserRole)
+            if bno in self.auto_open:
+                it.setExpanded(False)
+            hit = None
+            for j in range(it.childCount()):
+                ch = it.child(j)
+                m = field_matches(ch.data(2, ROLE_FIELD)[1], q)
+                for c in range(self.tree.columnCount()):
+                    ch.setBackground(c, MATCH if m else QBrush())
+                if m:
+                    hit = hit or ch
+            it.setHidden(bool(q) and hit is None and q not in f"block {bno}")
+            self.auto_open.discard(bno)
+            if hit is not None:
+                if not it.isExpanded():
+                    it.setExpanded(True)
+                    self.auto_open.add(bno)
+                first = first or hit
+        if first is not None:
+            self.tree.scrollToItem(first, QAbstractItemView.ScrollHint.PositionAtCenter)
+
     def populate(self):
         self.tree.clear()
+        self.auto_open = set()
         cid = self.ccf.currentData()
         self.blocks = self.m.defs.ccc_blocks(cid) if cid else []
         for b in self.blocks:
@@ -1800,6 +1868,7 @@ class CentralConfigTab(QWidget):
                 it.addChild(ch)
             it.setExpanded(b.no >= 4)
         self.refresh()
+        self.filter_changed()
 
     @staticmethod
     def _pos(b, f):
