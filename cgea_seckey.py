@@ -72,6 +72,14 @@ VECTORS = [
     # WACM NL1T-14G588 (LGE, 0x725) level 3, live 2026-12-21 (67 04)
     ("cgea_app", bytes.fromhex("42C548FA4EA4E23B24CB117A"),
      "0e537a10a25bc09d64ad573d51bed86e", "de7bc5df960083f61ae626afa14f367e"),
+    # WACM NL1T-14G588 level 1 (programming session 10 02), live 2026-12-23
+    ("cgea_pbl", bytes.fromhex("9DD3327C218D356F9BC81294"),
+     "69a30be57a9a14d7eacdfe811b11ec36", "dcc5de2b7bc8fccf3b3878db9966ea10c048"),
+    # TCU LB5T-14G145-SA (0x754): one secret for both levels, live 2026-12-23
+    ("cgea_app", bytes.fromhex("D5F7A5B22A57660BC8A18E26"),
+     "80ada4aa957dc460223fd66fab351b25", "4c287eddac78c31825be831648813edd"),
+    ("cgea_pbl", bytes.fromhex("D5F7A5B22A57660BC8A18E26"),
+     "35e1485e03d45853ef353057a27e67bd", "dacc76915d2e43cf4dd29e4ed270d5226273"),
 ]
 
 

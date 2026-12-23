@@ -3046,7 +3046,7 @@ def selftest():
         _actual_ms == _expected_ms
         and all(ecu_db.ECUS[x].default_iface() == "can1" for x in _actual_ms),
         f"actual={sorted(hex(x) for x in _actual_ms)}")
-    _expected_ic = {0x725}         # WACM: bench on can2
+    _expected_ic = {0x725, 0x754}  # WACM, TCU
     _actual_ic = {txid for txid, p in ecu_db.ECUS.items() if p.bus == "I-CAN"}
     chk("all registered I-CAN modules default to can2",
         _actual_ic == _expected_ic
@@ -3076,8 +3076,8 @@ def selftest():
             chk("read-only ALL skips an absent I-CAN interface",
                 _all_iface_fn(None, optional=True) == ["can0", "can1"])
             os.path.exists = lambda p: True if p.startswith("/sys/class/net/") else _real_exists(p)
-            # WACM is the one real I-CAN module (can2); keep a stand-in probe
-            # too so the optional-bus path is not tied to that one profile.
+            # Keep a stand-in probe besides the real I-CAN modules (WACM, TCU)
+            # so the optional-bus path is not tied to those profiles.
             _ic_probe = ecu_db.EcuProfile(name="selftest I-CAN", txid=0x7FE, bus="I-CAN")
             ecu_db.ECUS[0x7FE] = _ic_probe
             try:

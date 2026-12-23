@@ -633,10 +633,61 @@ ECUS = {
         # after every reset (aa18b235..).
         # 27 01 (programming) is served by the BOOTLOADER after 10 02 (50 02 00
         # 19 01 F4): 16-byte random seed, 18-byte key (cgea_pbl form), no
-        # lockout, secret unknown (not in the app VBF). No level-1 rule, no SBL.
-        secrets=(SecretRule("NL1T-14G588", 3, "42C548FA4EA4E23B24CB117A",
-                            algo="cgea_app"),),
+        # lockout. The secret is the MDX security_level_1 ENCRYPTED_BYTES of the
+        # exact spec DSNL1T-19J235-AD, decoded with IDSdb/tools/
+        # ids_security_decode.py (level 2 of the same file decodes to the known
+        # level-3 secret). LIVE-PROVEN 2026-12-23: 27 02 -> 67 02,
+        # then SBL load (77 E791 / 77 FEAD) and start 71 01 0301 10. The PBL
+        # declares 4095-byte blocks. Flashing the application is NOT proven.
+        secrets=(
+            SecretRule("NL1T-14G588", 3, "42C548FA4EA4E23B24CB117A", algo="cgea_app"),
+            SecretRule("NL1T-14G588", 1, "9DD3327C218D356F9BC81294", algo="cgea_pbl"),
+        ),
+        sbls=(SblRule("NL1T-14G588", "NL1T-14G585-AA.VBF"),),
+        # The spec defines routine 0304 "Check Valid Application"; its reply on this
+        # module is not captured yet, so no finalize_response gate.
+        finalize=True,
         ident_dids=("F188", "F124", "F111", "F113", "F110", "F1E0", "F18C", "F17F"),
+    ),
+    0x754: EcuProfile(
+        name="TCU (telematics control unit)", txid=0x754, bus="I-CAN",
+        aliases=("TCU", "TEM"),
+        # In-vehicle bus is HS3-CAN (Kuga 2023 wiring), i.e. the can2 slot; first
+        # read on the bench wired to can0 (use --iface can0 there), 500 kbit,
+        # 2026-12-23. Functional 7DF and physical 0x754 -> 0x75C, padding 0xCC.
+        # Live identity:
+        #   F188 LB5T-14G139-SR  F10A LB5T-14G144-SR  F111 LB5T-14G145-SA
+        #   F113 LB5T-14G087-SD  F110 DSLB5T-14G087-AN (exact spec in the defs DB)
+        # F120/F124/F125/F108/F17F/F190/F1E0 answer NRC 31, so they are not read.
+        # Config DE00..DE08 read in the default session.
+        # SecurityAccess: 16-byte seeds, CGEA HMAC-SHA1. IDS IVS (decoded, see
+        # IDSdb/SECURITY_ENCRYPTION_DECODE.md) gives ONE secret for levels 1 and
+        # 3 in every row of every LB5T-14G145-* hardware. Both LIVE-PROVEN on
+        # LB5T-14G145-SA, bench, 2026-12-23 (pairs in cgea_seckey.VECTORS):
+        #   10 03 -> 50 03 00 32 01 F4 ; 27 03/04 -> 67 04
+        #   10 02 -> 50 02 00 19 01 F4 (PBL) ; 27 01/02 -> 67 02 ; 11 01 -> 51 01
+        # The spec declares no false-access lockout (attempts 0, delay 0).
+        # SBL per IDS for -SA, start LIVE-PROVEN 2026-12-23 (34 -> 74 20 0802,
+        # 31 01 0301 FEBE0000 -> 71 01 0301 10). The PBL ENFORCES its signature
+        # inside 31 01 0301. Block 0xFEBE2C00 = 256-byte signature, then at +0x100
+        # count, address, length and SHA-256 of the code block. Bench matrix: one
+        # signature bit flipped, one unused code byte changed, and the same byte
+        # with the SHA-256 recomputed all load fine (34/36/37 OK) but the start
+        # answers 7F 31 22; the stock file starts before and after. There is no
+        # 31 01 0212 routine (NRC 31 in PBL and SBL), so nothing extra to send.
+        # Flashing is NOT proven. The same 0x12C structure signs the RH850 app in
+        # 14G139 (0x20000, structure at 0xD7C00) and the config 14G144 (0xD8000,
+        # structure at 0xDFC00); it does not cover the 85 MiB 0x10000000 image of
+        # 14G139 (Linux for the MDM9607 modem). When and whether those are
+        # checked is untested. 23 and 35 answer NRC 11 in the application and in
+        # the PBL (unlocked), so no backup. Full analysis: ../TCU/README.md. The
+        # older 14G141 files in sbl/ (FA1T, HJ5T, JL3T, JX7T) are other hardware.
+        secrets=(
+            SecretRule("LB5T-14G145", 3, "D5F7A5B22A57660BC8A18E26", algo="cgea_app"),
+            SecretRule("LB5T-14G145", 1, "D5F7A5B22A57660BC8A18E26", algo="cgea_pbl"),
+        ),
+        sbls=(SblRule("LB5T-14G145-SA", "LB5T-14G141-SA.VBF"),),
+        ident_dids=("F188", "F10A", "F111", "F113", "F110", "F18C"),
     ),
     0x7D0: EcuProfile(
         name="APIM", txid=0x7D0, bus="HS-CAN",
