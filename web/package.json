@@ -1,0 +1,14 @@
+{
+  "name": "vbflasher-web",
+  "private": true,
+  "type": "module",
+  "description": "Browser diagnostics and configuration app: static page + Pyodide worker.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "stage": "python3 stage.py",
+    "serve": "python3 stage.py --serve"
+  },
+  "dependencies": {
+    "pyodide": "314.0.8"
+  }
+}

@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf8><title>poc</title><script type=module>
+window.out = []; const w = new Worker('./worker.mjs', { type: 'module' });
+w.onmessage = e => window.out.push(e.data); w.onerror = e => window.out.push('ERR ' + e.message);
+window.env = { ua: navigator.userAgent, usb: 'usb' in navigator, serial: 'serial' in navigator, bt: 'bluetooth' in navigator, secure: isSecureContext, jspi: typeof WebAssembly.Suspending, fsa: 'showOpenFilePicker' in window, wake: 'wakeLock' in navigator };
+window.go = o => w.postMessage(o);
+</script>

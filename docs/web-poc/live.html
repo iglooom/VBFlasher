@@ -1,0 +1,70 @@
+<!doctype html><html lang=en><meta charset=utf8><meta name=viewport content="width=device-width"><title>VBFlasher browser bench test</title>
+<style>
+:root{color-scheme:light dark}body{font:15px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}
+fieldset{border:1px solid #8886;border-radius:6px;margin:0 0 1rem;display:flex;flex-wrap:wrap;gap:.75rem;align-items:end}
+label{display:grid;font-size:13px}label[hidden]{display:none}input,select,button{font:inherit;padding:.35rem .6rem}input{width:7rem}
+pre{border:1px solid #8886;border-radius:6px;padding:1rem;min-height:18rem;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.bad{color:#c62828}.good{color:#2e7d32}
+</style>
+<h1>VBFlasher browser bench test</h1>
+<p>Reads only, except the SBL test. The SBL test loads a bootloader into RAM and resets the module; erase and flash writes are blocked.</p>
+<fieldset><legend>Adapter</legend>
+<label>Type<select id=adapter><option value=serial selected>ELS27 / OBDLink (serial)<option value=gsusb>gs_usb</select></label>
+<label>Module<input id=ecu value=WACM></label>
+<label>Request ID<input id=tx value=725></label><label>Response ID<input id=rx value=72D></label>
+<label id=chl hidden>Channel<select id=channel><option value=0 selected>0 (can0)<option value=1>1 (can1)<option value=2>2 (can2)</select></label>
+<label>Bitrate<select id=bitrate><option value=500000 selected>500 kbit/s (HS)<option value=125000>125 kbit/s (MS)</select></label>
+<button id=connect disabled>Connect</button><button id=disconnect disabled>Disconnect</button></fieldset>
+<fieldset id=tools disabled><legend>Read</legend>
+<button data-op=ident>Identity</button><button data-op=dtc>DTCs</button>
+<label>DID<input id=did value=F188></label><button data-op=readdid>Read DID</button>
+<label>Requests<input id=n type=number value=1000 min=1></label><button data-op=soak>Timing test</button>
+<button data-op=sbltest>SBL test (RAM only)</button>
+<span id=progress role=status></span></fieldset>
+<pre id=log aria-live=polite></pre><button id=copy>Copy log</button>
+<script type=module>
+const $ = i => document.getElementById(i), mock = new URLSearchParams(location.search).has('mock');
+const log = (t, c = '') => { const s = document.createElement('span'); s.className = c; s.textContent = t + '\n'; $('log').append(s); };
+const busy = b => { $('tools').disabled = b; $('disconnect').disabled = b; };
+document.addEventListener('visibilitychange', () => log(`-- page ${document.visibilityState} at ${new Date().toLocaleTimeString()}`));
+if (!mock && !navigator.usb && !navigator.serial) log('This browser has no WebUSB or Web Serial. Use Chrome or Edge.', 'bad');
+else if (!WebAssembly.Suspending) log('This browser is too old (no JSPI). Use Chrome 137 or newer.', 'bad');
+else {
+  log('Loading Python...');
+  const w = new Worker('./live-worker.mjs', { type: 'module' });
+  w.onerror = e => log('worker failed to load: ' + (e.message ?? 'did you run npm install?'), 'bad');
+  w.onmessage = ({ data: m }) => {
+    if (m.log !== undefined) log(m.log, m.cls);
+    if (m.progress) $('progress').textContent = m.progress;
+    if (m.ready) { log('Ready.' + (mock ? ' Using the built-in mock, no hardware.' : '')); $('connect').disabled = false; }
+    if (m.done) {
+      $('progress').textContent = '';
+      if (m.done === 'disconnect' || (m.done === 'connect' && !m.ok)) { busy(true); $('connect').disabled = $('adapter').disabled = false; }
+      else busy(false);
+      if (m.done === 'connect' && !m.ok && !mock) log($('adapter').value === 'serial' ? 'Close other programs using the port (FORScan, vbflasher), then replug the adapter.' : 'Is the adapter handed over? Run: sudo ./adapter.sh browser', 'bad');
+    }
+  };
+  const go = op => { busy(true); if (op !== 'connect' && op !== 'disconnect') log(`\n> ${op}`);
+    w.postMessage({ op, mock, adapter: $('adapter').value, port, ecu: $('ecu').value.trim(), tx: parseInt($('tx').value, 16), rx: parseInt($('rx').value, 16), channel: +$('channel').value, bitrate: +$('bitrate').value, did: $('did').value.trim(), n: +$('n').value }); };
+  let port = 0;
+  $('adapter').onchange = () => { $('chl').hidden = $('adapter').value === 'serial'; };
+  $('connect').onclick = async () => {
+    const serial = $('adapter').value === 'serial';
+    try {
+      if (mock) { /* nothing to pick */ }
+      else if (serial) {
+        const known = await navigator.serial.getPorts();           // already allowed: skip the picker
+        const p = known.length === 1 ? known[0] : await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x0403 }, { usbVendorId: 0x067b }] });
+        port = (await navigator.serial.getPorts()).indexOf(p);
+      } else await navigator.usb.requestDevice({ filters: [{ vendorId: 0x1d50, productId: 0x606f }] });
+    } catch (e) { return log('No adapter chosen: ' + e.message, 'bad'); }
+    $('connect').disabled = $('adapter').disabled = true; go('connect');
+  };
+  $('disconnect').onclick = () => go('disconnect');
+  for (const b of document.querySelectorAll('[data-op]')) b.onclick = () => {
+    if (b.dataset.op === 'sbltest' && !confirm(`Unlock ${$('ecu').value}, load its SBL into RAM, start it, then reset the module?\n\nNothing is erased or written. The module stops working for a few seconds.`)) return;
+    go(b.dataset.op);
+  };
+}
+$('copy').onclick = () => navigator.clipboard.writeText($('log').textContent);
+</script></html>

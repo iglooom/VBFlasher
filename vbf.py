@@ -802,6 +802,13 @@ class Ecu:
     pending_timeout seconds of TOTAL SILENCE (the clock restarts on each 0x78).
     """
 
+    # Largest 36 TransferData request the TRANSPORT can carry, in bytes, or
+    # None for "no limit beyond what the ECU declares". A SocketCAN ISO-TP
+    # socket segments any length, so the default keeps the wire bytes exactly
+    # as they were; a serial adapter (STN1170: 2046 B) sets this and
+    # download_blocks / download_raw_block then use the smaller of the two.
+    max_request = None
+
     def __init__(self, iface, txid, rxid, execute=False, logfile=None):
         self.iface, self.txid, self.rxid = iface, txid, rxid
         self.execute = execute
@@ -1434,6 +1441,26 @@ def transfer_exit_crc(resp):
     return (resp[1] << 8) | resp[2]
 
 
+def _cap_request(ecu, chunk):
+    """Clamp one 36 TransferData request to what the transport can carry.
+
+    The payload per transfer is the ECU's declared maxNumberOfBlockLength
+    minus the 36 + blockSequenceCounter header. A serial adapter adds a second
+    ceiling of its own (an ELS27's STN1170 sends at most 2046 B), and a BCM
+    declaring 3170-byte blocks would otherwise overrun it mid-message.
+    `Ecu.max_request` is None by default, so nothing changes for SocketCAN.
+    """
+    cap = getattr(ecu, "max_request", None)
+    if cap is None or cap - 2 >= chunk:
+        return chunk
+    if cap - 2 <= 0:
+        raise SystemExit(f"transport max_request {cap} leaves no room for the "
+                         f"36 TransferData header")
+    print(f"      adapter caps the request at {cap} B -> {cap - 2} payload "
+          f"B/transfer (ECU allows {chunk + 2})")
+    return cap - 2
+
+
 def download_blocks(ecu, blocks, tag, progress_interval=2.0, dfi=0x00,
                     progress=None, exit_crc=False, force=False):
     total = sum(b["length"] for b in blocks)
@@ -1464,6 +1491,7 @@ def download_blocks(ecu, blocks, tag, progress_interval=2.0, dfi=0x00,
             if chunk <= 0:
                 raise SystemExit(f"nonsensical maxNumberOfBlockLength {r.hex()}")
             print(f"      ECU declares {chunk + 2} -> {chunk} payload B/transfer")
+        chunk = _cap_request(ecu, chunk)
         bc, off = 1, 0
         t_last = time.time()
         while off < b["length"]:
@@ -1601,6 +1629,7 @@ def download_raw_block(ecu, addr, data, addr_len_fmt=0x44,
         if chunk <= 0:
             raise SystemExit(f"nonsensical maxNumberOfBlockLength {r.hex()}")
         print(f"      ECU declares {chunk + 2} -> {chunk} payload B/transfer")
+    chunk = _cap_request(ecu, chunk)
     bc, off = 1, 0
     t0 = t_last = time.time()
     while off < length:

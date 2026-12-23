@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Strict CSP. 'wasm-unsafe-eval' is for Pyodide's WebAssembly; the worker is a
+     same-origin module script; connect-src 'self' covers defs.sqlite.gz and the
+     Python sources the worker fetches from this directory. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<title>VBFlasher</title>
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app/main.js"></script>
+</head>
+<body>
+<div id="boot">Loading…</div>
+
+<header id="top" hidden>
+  <div class="bar">
+    <span class="grp">
+      <label for="adapter">Adapter</label>
+      <select id="adapter">
+        <option value="stn">ELS27 / OBDLink (serial)</option>
+        <option value="gsusb">gs_usb (WebUSB)</option>
+      </select>
+      <button id="connect" type="button">Connect</button>
+      <button id="disconnect" type="button" disabled>Disconnect</button>
+    </span>
+    <span class="grp">
+      <label for="busoverride">Bus wiring</label>
+      <select id="busoverride">
+        <option value="">Automatic (each module's own bus)</option>
+        <option value="HS-CAN">All on HS-CAN (can0) — pins 6/14</option>
+        <option value="MS-CAN">All on MS-CAN (can1) — pins 3/11</option>
+        <option value="I-CAN">All on I-CAN (can2) — gs_usb only</option>
+      </select>
+    </span>
+    <span class="grp grow">
+      <label for="modsearch">Module</label>
+      <input id="modsearch" type="search" placeholder="name, short name or CAN id" autocomplete="off" spellcheck="false">
+      <label for="module" class="vh">Module list</label>
+      <select id="module"></select>
+      <label for="customtx" class="vh">Custom tx CAN id</label>
+      <input id="customtx" class="hex" placeholder="tx id e.g. 7D0" autocomplete="off" spellcheck="false" maxlength="5" hidden>
+      <button id="ident" type="button" disabled title="Read part numbers, serial and VIN of the selected module">Ident</button>
+    </span>
+    <span class="grp">
+      <button id="stop" type="button" disabled>Stop</button>
+    </span>
+  </div>
+
+  <div class="bar sub">
+    <span id="conn" class="chip">Not connected</span>
+    <span id="modnote" class="note"></span>
+    <span class="grow"></span>
+    <span id="defsbox" class="grp">
+      <span id="defsstate" class="note">Definitions: load when needed</span>
+      <button id="defsload" type="button" hidden>Retry</button>
+    </span>
+  </div>
+
+  <div class="bar sub">
+    <output id="job" class="job"></output>
+    <output id="result" class="result"></output>
+  </div>
+</header>
+
+<p id="browserwarn" class="banner bad" hidden></p>
+<p id="lostwarn" class="banner bad" hidden></p>
+
+<main id="main" hidden>
+  <div id="tablist" role="tablist" aria-label="Sections"></div>
+  <div id="panels"></div>
+</main>
+
+<section id="logpanel" hidden aria-label="Log">
+  <div id="loghandle" role="separator" aria-label="Resize log panel" tabindex="0" aria-orientation="horizontal"></div>
+  <div class="bar sub">
+    <span class="grp" role="group" aria-label="Log view">
+      <button id="logview-log" type="button" class="seg on" aria-pressed="true">Log</button>
+      <button id="logview-trace" type="button" class="seg" aria-pressed="false">Trace</button>
+    </span>
+    <span id="logcount" class="note"></span>
+    <span class="grow"></span>
+    <span class="grp">
+      <button id="logfollow" type="button" aria-pressed="true">Following</button>
+      <button id="logcopy" type="button">Copy</button>
+      <button id="logsave" type="button">Download .log</button>
+      <button id="logclear" type="button">Clear</button>
+      <button id="logcollapse" type="button" aria-expanded="true">Hide</button>
+    </span>
+  </div>
+  <pre id="logbody" tabindex="0"></pre>
+</section>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <h2 id="dlg-title"></h2>
+    <div id="dlg-body"></div>
+    <div id="dlg-ack" hidden>
+      <label><input type="checkbox" id="dlg-ack-box"> <span id="dlg-ack-text"></span></label>
+    </div>
+    <menu>
+      <button id="dlg-cancel" value="cancel" type="submit">Cancel</button>
+      <button id="dlg-ok" value="ok" type="submit">OK</button>
+    </menu>
+  </form>
+</dialog>
+</body>
+</html>

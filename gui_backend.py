@@ -92,14 +92,9 @@ class Link:
 
     def __init__(self, target: Target, log_name="gui"):
         self.t = target
-        if not os.path.exists(f"/sys/class/net/{target.iface}"):
-            raise OpError(f"interface {target.iface} does not exist")
-        if vf.iface_is_up(target.iface) is False:
-            raise OpError(f"interface {target.iface} is DOWN")
-        os.makedirs(LOG_DIR, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
+        check_iface(target.iface)
         tag = (target.short or "ecu").replace("/", "_")
-        self.logf = open(os.path.join(LOG_DIR, f"{stamp}_{tag}_{log_name}.log"), "w")
+        self.logf = open_log(tag, log_name)
         self.ecu = Ecu(target.iface, target.txid, target.rx, execute=True, logfile=self.logf)
         self.ka = None
         self.hw = None
@@ -215,6 +210,26 @@ class _Anon:
 
     def pick_secret(self, *a, **k):
         return None
+
+
+# --------------------------------------------------------------------------
+# host hooks: the two places Link touches the OS. The browser worker replaces
+# both (its `iface` is a bus name, there is no /sys/class/net and no writable
+# logs/ directory), so everything below them stays shared with the desktop GUI.
+# --------------------------------------------------------------------------
+def check_iface(iface):
+    """Refuse a missing or administratively DOWN SocketCAN interface."""
+    if not os.path.exists(f"/sys/class/net/{iface}"):
+        raise OpError(f"interface {iface} does not exist")
+    if vf.iface_is_up(iface) is False:
+        raise OpError(f"interface {iface} is DOWN")
+
+
+def open_log(tag, log_name):
+    """Per-Link trace sink: a file in logs/, named like the CLI's run logs."""
+    os.makedirs(LOG_DIR, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return open(os.path.join(LOG_DIR, f"{stamp}_{tag}_{log_name}.log"), "w")
 
 
 def text(b):
