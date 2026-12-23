@@ -870,7 +870,11 @@ and `config` work in the default session, decoded with the module's exact spec
 (`67 02` / `67 04`, 2026-12-23). The SBL `LB5T-14G141-SA` starts (`--test-sbl`,
 live-proven). The bootloader checks its signature in `31 01 0301`: a modified SBL
 downloads normally but is refused with NRC 22, even with its SHA-256 recomputed.
-Config writes and flashing have not been tried yet.
+Config writes and flashing have not been tried yet. The flash plan ends with `31 01 0304`,
+which must answer `71 01 0304 10 02`: that routine checks the RSA signatures of the RH850
+software and marks the blocks valid, and without it the module stays in its bootloader (read
+from the bootloader dump, see `../TCU/README.md`). `14G139` also carries an 85 MiB Linux image;
+its last TransferExit can take up to 10 minutes while the modem installs it.
 
 After adding a module, extend the MS-CAN set in `--selftest` if it lives on
 MS-CAN, add a `.tests/test_*.py` for anything capture-derived, and regenerate the
@@ -900,6 +904,7 @@ python3 -m unittest discover -s .tests           # capture regressions + CLI flo
 | `test_hcm_profile.py` | HCM registry, software-keyed SBL/secret selection, bench seed/key pairs, `10 03` pre-unlock order, firmware DID definitions in the defs DB (bench F106 decode), `readdid` |
 | `test_wacm_profile.py` | WACM registry (selectors, I-CAN/can2, no borrowed secret/SBL, ident DIDs), `config` decode of the bench reply, read-only requests, DID filter + `--save` XML, ALL refusal |
 | `test_tcu_profile.py` | TCU registry (selectors, I-CAN/can2, live seed/key pairs, SBL only for its own hardware, ident DIDs), exact-spec `config` decode of the bench reply on the default bus and with `--iface can0`, read-only requests |
+| `test_tcu_flash_replay.py` | the real `do_flash` with the stock TCU VBFs (`../TCU/`, skips when absent) against a fake bootloader built from the dump: erase regions, signed SBL, pending answers during the Linux install, final check and its refusal on status 01 |
 | `test_hvac_profile.py` | HVAC generations, software-keyed SBL/secret, generation guard, keygen vs the GJ5T application (`../HVAC/work/AK.bin`, skips when absent) |
 
 Tests that need OEM VBFs outside the repo (`../ABS/*.vbf`) skip when absent.

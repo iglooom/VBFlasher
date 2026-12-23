@@ -675,18 +675,27 @@ ECUS = {
         # with the SHA-256 recomputed all load fine (34/36/37 OK) but the start
         # answers 7F 31 22; the stock file starts before and after. There is no
         # 31 01 0212 routine (NRC 31 in PBL and SBL), so nothing extra to send.
-        # Flashing is NOT proven. The same 0x12C structure signs the RH850 app in
-        # 14G139 (0x20000, structure at 0xD7C00) and the config 14G144 (0xD8000,
-        # structure at 0xDFC00); it does not cover the 85 MiB 0x10000000 image of
-        # 14G139 (Linux for the MDM9607 modem). When and whether those are
-        # checked is untested. 23 and 35 answer NRC 11 in the application and in
-        # the PBL (unlocked), so no backup. Full analysis: ../TCU/README.md. The
+        # Flashing is NOT proven. The rest is read from the resident bootloader
+        # (dumped 2026-12-23 over the RH850 console, ../TCU/backup/):
+        #   - erase accepts only the exact VBF regions (0x20000/0xB8000,
+        #     0xD8000/0x8000) or any request in the 0x10000000 region;
+        #   - 0x10000000 (85 MiB, Linux for the MDM9607) is streamed to the modem.
+        #     Its 37 waits up to 10 min for the install and sends 7F 37 78
+        #     meanwhile. No signature check on it, only CRC and the modem's OK;
+        #   - 31 01 0304 checks the RSA signatures of the RH850 app 14G139 and the
+        #     config 14G144 and marks all blocks valid. Without it the module
+        #     stays in the bootloader. Status 02 = valid, 01 = not valid (its
+        #     console text prints the opposite word).
+        # 23 and 35 answer NRC 11, so a backup goes over the console
+        # (../TCU/rh850_console_dump.py). Full analysis: ../TCU/README.md. The
         # older 14G141 files in sbl/ (FA1T, HJ5T, JL3T, JX7T) are other hardware.
         secrets=(
             SecretRule("LB5T-14G145", 3, "D5F7A5B22A57660BC8A18E26", algo="cgea_app"),
             SecretRule("LB5T-14G145", 1, "D5F7A5B22A57660BC8A18E26", algo="cgea_pbl"),
         ),
         sbls=(SblRule("LB5T-14G145-SA", "LB5T-14G141-SA.VBF"),),
+        finalize=True,
+        finalize_response=bytes.fromhex("710103041002"),
         ident_dids=("F188", "F10A", "F111", "F113", "F110", "F18C"),
     ),
     0x7D0: EcuProfile(
