@@ -59,6 +59,13 @@ function startServer(root, fallback = null) {
       return;
     }
     const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
+    if (rel.startsWith('ids/')) {                    // stands in for the part-search service
+      const pn = /^ids\/file\/([A-Z0-9-]+)$/.exec(rel)?.[1];
+      const sbl = pn && await fs.readFile(path.join(ROOT, '..', 'sbl', `${pn}.vbf`)).catch(() => null);
+      if (sbl) res.writeHead(200, { 'content-length': sbl.length }).end(sbl);
+      else res.writeHead(404, { 'content-type': 'application/json' }).end('{"ok":false}');
+      return;
+    }
     const file = path.resolve(root, rel);
     if (!file.startsWith(root)) {
       res.writeHead(403).end('no');
@@ -459,7 +466,7 @@ test('shell loads with the three finished tabs and nothing half-built', async ()
   await withPage(async page => {
     assert.equal(await page.ev('document.title'), 'VBFlasher');
     const tabs = await page.ev('[...document.querySelectorAll("[role=tab]")].map(t => t.textContent)');
-    assert.deepEqual(tabs, ['Modules', 'DTCs', 'DIDs', 'Configuration', 'Central config']);
+    assert.deepEqual(tabs, ['Modules', 'DTCs', 'DIDs', 'Configuration', 'Central config', 'Files']);
     assert.equal(await page.ev('document.querySelectorAll("[role=tabpanel]:not([hidden])").length'), 1);
     assert.match(await page.text('#result'), /Connect an adapter/);
     assert.equal(await page.ev('document.getElementById("conn").textContent'), 'Not connected');
@@ -544,6 +551,39 @@ test('Ident shows the module info from any tab and says when a module is silent'
     await page.click('#ident');
     await page.waitFor('/did not answer/.test(document.getElementById("result").textContent)', { what: 'the silent message' });
     assert.equal(await page.ev('document.getElementById("dlg").open'), false);
+  });
+}, { timeout: 60_000 });
+
+test('Files gets VBFs by part number without an adapter and saves only checked ones', async () => {
+  await withPage(async page => {
+    await page.click('#tab-files');
+    await page.ev(`(() => { window.saved = []; const c = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () { window.saved.push([this.download, this.getAttribute('href').slice(0, 9)]); }; })()`);
+    const go = v => page.ev(`(() => { const i = document.querySelector('#panel-files input[type=text]'); i.value = ${JSON.stringify(v)};
+      [...document.querySelectorAll('#panel-files button')].find(b => b.textContent === 'Get files').click(); })()`);
+    await go('mk1t-14d003-ad, XX1T-1-AA BIG1T-14G139-SR');
+    await page.waitFor('/2 of 3 file/.test(document.getElementById("result").textContent)', { what: 'the summary' });
+    const table = await rows(page);
+    assert.match(table[0].join('|'), /MK1T-14D003-AD\|EXE\|PSCM 0x730\|16 kB\|2\|IDS\|OK/);
+    assert.match(table[1].join('|'), /does not have this part number/);
+    assert.match(table[2].join('|'), /90\.0 MB.*too large to check/);
+    await page.shot('15-files-desktop-light');
+    await page.ev(`[...document.querySelectorAll('#panel-files button')].find(b => b.textContent === 'Save all').click()`);
+    assert.deepEqual(JSON.parse(await page.ev('JSON.stringify(window.saved)')),
+      [['MK1T-14D003-AD.vbf', 'blob:http'], ['BIG1T-14G139-SR.vbf', 'ids/fdrs/']]);
+  });
+}, { timeout: 60_000 });
+
+test('Ident offers the VBF files of the module it read', async () => {
+  await withPage(async page => {
+    await connect(page);
+    await selectModule(page, 'BCM');
+    await page.click('#ident');
+    await waitDialog(page, 'Module info: BCM');
+    await page.ev(`[...document.querySelectorAll('#dlg-body button')].find(b => b.textContent === 'Get its VBF files').click()`);
+    await page.waitFor('/2 of 2 file/.test(document.getElementById("result").textContent)', { what: 'the files' });
+    assert.deepEqual((await rows(page)).map(r => r[0]).sort(), ['MK1T-14C088-AA', 'MK1T-14C204-AC']);
+    assert.equal(await page.ev('document.getElementById("tab-files").getAttribute("aria-selected")'), 'true');
   });
 }, { timeout: 60_000 });
 
@@ -1060,6 +1100,8 @@ test('the tab strip and the tables are usable from the keyboard alone', async ()
     assert.equal(await page.ev('document.activeElement.id'), 'tab-config');
     await page.press('ArrowRight');
     assert.equal(await page.ev('document.activeElement.id'), 'tab-ccc');
+    await page.press('ArrowRight');
+    assert.equal(await page.ev('document.activeElement.id'), 'tab-files');
     await page.press('ArrowRight');       // wraps
     assert.equal(await page.ev('document.activeElement.id'), 'tab-modules');
 

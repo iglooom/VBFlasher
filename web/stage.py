@@ -16,10 +16,14 @@ Layout (web-contract.md addendum):
     index.html app.css app/      the page
     worker/ transport/ test/     the worker, the transport and the mock fleet
     py/                          the Python core, flat (mounted into /app)
-    sbl/                         boot loaders the CCC path needs
+    sbl.sha256.json              hashes of the boot loaders this repository has
     pyodide/                     the four Pyodide runtime files
     defs/                        defs.sqlite.gz and its sha256
     version.json                 git commit, dirty flag, build date
+
+VBFs are not part of the build. The page gets them from ids/, which the server
+passes on to the part-search service: `--serve` does it here, README.md shows
+how for nginx.
 
 Python standard library only.
 """
@@ -31,10 +35,13 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -53,14 +60,14 @@ def app_files():
     return out
 
 
-WORKER = ["worker/worker.mjs", "worker/grants.mjs"]
+WORKER = ["worker/worker.mjs", "worker/grants.mjs", "worker/files.mjs"]
 TRANSPORT = ["transport/adapter.mjs", "transport/isotp.mjs", "transport/gsusb.mjs",
              "transport/stn.mjs", "transport/guard.mjs", "transport/clock.mjs"]
 # The page's "mock" adapter drives the emulated bench fleet, so it ships too.
 MOCK = ["test/ecu.mjs"]
 # Flat in py/: this is exactly what the worker mounts into /app.
 PY_REPO = ["vbf.py", "vbflasher.py", "ecu_db.py", "ford_seckey.py",
-           "cgea_seckey.py", "defs.py", "gui_backend.py", "gui_ops.py"]
+           "cgea_seckey.py", "defs.py", "gui_backend.py", "gui_ops.py", "vbf_fetch.py"]
 PY_WORKER = ["web_api.py", "web_shim.py"]
 PYODIDE = ["pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip"]
 # loadPyodide reads the lock file at start-up even with no packages to install.
@@ -120,7 +127,7 @@ def copy(src: pathlib.Path, dst: pathlib.Path, what: str, sizes: list):
     sizes.append((str(dst.relative_to(DIST)), dst.stat().st_size))
 
 
-def build(sbl_names=None, quiet=False):
+def build(quiet=False):
     """Fill web/dist. Returns the list of (path, size) that went in."""
     if DIST.exists():
         shutil.rmtree(DIST)
@@ -138,14 +145,13 @@ def build(sbl_names=None, quiet=False):
     for name in PYODIDE + PYODIDE_EXTRA:
         copy(pyo / name, DIST / "pyodide" / name, "Pyodide runtime file", sizes)
 
-    # Boot loaders: every SBL any registered profile can ask for.
-    names = sbl_names if sbl_names is not None else sbl_list()
-    on_disk = {p.name.lower(): p for p in SBL_DIR.iterdir() if p.is_file()}
-    for name in sorted(names):
-        # The registered spelling is what Python opens; the file on disk may
-        # differ in case only, so copy it under the name ecu_db uses.
-        copy(on_disk.get(name.lower(), SBL_DIR / name), DIST / "sbl" / name,
-             "boot loader", sizes)
+    # Boot loaders are downloaded; the ones known here must match these hashes.
+    pins = {p.stem.upper(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(SBL_DIR.iterdir()) if p.suffix.lower() == ".vbf"}
+    if not pins:
+        raise SystemExit(f"stage: no boot loaders in {SBL_DIR} to take hashes from")
+    (DIST / "sbl.sha256.json").write_text(json.dumps(pins, indent=1) + "\n")
+    sizes.append(("sbl.sha256.json", (DIST / "sbl.sha256.json").stat().st_size))
 
     # Definitions: packed, with the hash the worker checks it against.
     if not DEFS_DB.is_file():
@@ -185,35 +191,6 @@ def build(sbl_names=None, quiet=False):
     return sizes
 
 
-def sbl_list():
-    """Every SBL filename ecu_db can ask for that this repository actually has.
-
-    Names are matched case-insensitively (the repo holds both .vbf and .VBF).
-    An SBL ecu_db registers but nobody shipped is reported and left out: it
-    cannot be deployed, and the page says so when a module asks for it."""
-    sys.path.insert(0, str(REPO))
-    import ecu_db                                   # noqa: E402  (repo module)
-    on_disk = {p.name.lower(): p.name for p in SBL_DIR.iterdir() if p.is_file()}
-    want = set()
-    for p in ecu_db.ECUS.values():
-        want.update(r.filename for r in p.sbls if r.filename)
-        if p.default_sbl:
-            want.add(p.default_sbl)
-    names, missing = set(), []
-    for n in want:
-        real = on_disk.get(n.lower())
-        if real is None:
-            missing.append(n)
-        else:
-            names.add(real)
-            if real != n:
-                names.add(n)                        # Python opens it by the registered name
-    if missing:
-        print(f"note: {len(missing)} boot loader(s) in ecu_db are not in sbl/ and "
-              f"are not deployed: {', '.join(sorted(missing))}")
-    return names
-
-
 def report(sizes, version):
     groups = {}
     for path, n in sizes:
@@ -234,6 +211,18 @@ def report(sizes, version):
 # --------------------------------------------------------------------------
 # local test server
 # --------------------------------------------------------------------------
+IDS_URL = "https://ids.xtlt.ru"
+# Exactly the three read-only endpoints the page uses; never a free-form URL.
+IDS_PATH = re.compile(r"/ids/((?:file|api/fdrs)/[A-Za-z0-9-]{8,24}|fdrs/[A-Za-z0-9_-][A-Za-z0-9._-]{0,120})")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Very large files are redirected to public storage; let the browser follow."""
+
+    def redirect_request(self, *a):
+        return None
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     """Serves web/dist only. SimpleHTTPRequestHandler already refuses to walk
     out of its directory (it normalises the path and drops '..'), and
@@ -248,6 +237,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return str(root / "__forbidden__")      # 404, never a file outside
         return str(full)
 
+    def do_GET(self):
+        if not self.path.startswith("/ids/"):
+            return super().do_GET()
+        m = IDS_PATH.fullmatch(self.path)
+        if not m:
+            return self.send_error(400, "not a download path")
+        req = urllib.request.Request(f"{self.server.ids_url}/{m.group(1)}", headers={
+            "User-Agent": "VBFlasher", "Accept": "application/json, application/octet-stream"})
+        try:
+            r = urllib.request.build_opener(NoRedirect).open(req, timeout=60)
+        except urllib.error.HTTPError as e:
+            r = e                                   # its status and body are the answer
+        except OSError as e:
+            return self.send_error(502, f"download service: {e}")
+        with r:
+            self.send_response(r.status)
+            for h in ("Content-Type", "Content-Length", "Content-Disposition", "Location"):
+                if r.headers.get(h):
+                    self.send_header(h, r.headers[h])
+            self.end_headers()
+            try:
+                shutil.copyfileobj(r, self.wfile)
+            except OSError:
+                self.close_connection = True        # the length header exposes the cut
+        return None
+
     def end_headers(self):
         self.send_header("Cache-Control", "no-cache")
         # The page needs no cross-origin isolation (no SharedArrayBuffer), but
@@ -261,10 +276,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().log_message(fmt, *args)
 
 
-def serve(port=8780, directory=None):
+def serve(port=8780, directory=None, ids_url=IDS_URL):
     directory = str(directory or DIST)
     httpd = http.server.ThreadingHTTPServer(
         ("127.0.0.1", port), functools.partial(Handler, directory=directory))
+    httpd.ids_url = ids_url.rstrip("/")
     print(f"serving {directory} at http://127.0.0.1:{httpd.server_port}/  (Ctrl-C to stop)")
     sys.stdout.flush()
     return httpd
@@ -275,6 +291,7 @@ def main(argv=None):
     ap.add_argument("--serve", action="store_true", help="serve web/dist on 127.0.0.1")
     ap.add_argument("--port", type=int, default=8780, help="port for --serve (0 = any free port)")
     ap.add_argument("--no-build", action="store_true", help="serve what is already in web/dist")
+    ap.add_argument("--ids-url", default=IDS_URL, help="part-search service behind ids/ (default: %(default)s)")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
     if not a.no_build:
@@ -282,7 +299,7 @@ def main(argv=None):
     elif not DIST.is_dir():
         raise SystemExit(f"stage: nothing to serve, {DIST} does not exist")
     if a.serve:
-        httpd = serve(a.port)
+        httpd = serve(a.port, ids_url=a.ids_url)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

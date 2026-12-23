@@ -214,6 +214,11 @@ def _open_isotp(host, bus, tx, rx):
     return IsoTpSock(r)
 
 
+def _no_download(name):
+    """The worker fetches SBLs before Python runs, so a missing one has failed."""
+    raise SystemExit(f"the boot loader {name} could not be downloaded; the reason is in the log")
+
+
 def install(vbf, vf, B, host, safe_lock=True, trace=None):
     """Rebind every host-facing hook. `host` provides isotp/broadcast/
     max_request; `trace` (optional) receives one line per request and reply."""
@@ -225,6 +230,7 @@ def install(vbf, vf, B, host, safe_lock=True, trace=None):
     vbf._raw_can = lambda iface: RawSock(host, iface)
     vbf.iface_is_up = vf.iface_is_up = lambda i: True
     vf._check_iface = lambda i: None
+    vf.download_sbl = _no_download
     vbf.Ecu.max_request = host.max_request()
 
     # gui_backend.Link: no /sys/class/net, and the trace goes to the page.

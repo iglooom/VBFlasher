@@ -15,8 +15,9 @@ import * as dtcTab from './tabs/dtc.js';
 import * as didsTab from './tabs/dids.js';
 import * as configTab from './tabs/config.js';
 import * as cccTab from './tabs/ccc.js';
+import * as filesTab from './tabs/files.js';
 
-const TABS = [modulesTab, dtcTab, didsTab, configTab, cccTab];
+const TABS = [modulesTab, dtcTab, didsTab, configTab, cccTab, filesTab];
 
 const MOCK = new URLSearchParams(location.search).has('mock');
 
@@ -180,14 +181,15 @@ const blockUnload = e => { e.preventDefault(); };
  * undefined when it was refused, failed or stopped (the reason is on screen).
  *
  * @param {{label:string, op:string, args?:object, onEvent?:Function,
- *          write?:boolean, needsModule?:boolean, quiet?:boolean}} o
+ *          write?:boolean, needsModule?:boolean, quiet?:boolean, offline?:boolean,
+ *          onError?:Function}} o   offline: needs no adapter
  */
 async function run(o) {
   if (state.busy) {
     status('A job is already running. Wait for it, or press Stop.', 'bad');
     return undefined;
   }
-  if (!state.connected) {
+  if (!o.offline && !state.connected) {
     status('Not connected. Choose an adapter and press Connect.', 'bad');
     return undefined;
   }
@@ -210,12 +212,13 @@ async function run(o) {
   log.info(`> ${o.label}`);
   try {
     if (!await defsFor(o.op)) return undefined;
-    if (!state.connected) return undefined;          // lost while loading; already reported
+    if (!o.offline && !state.connected) return undefined;   // lost while loading; already reported
     const data = await rpc.call(o.op, o.args ?? {}, o.onEvent);
     if (!o.quiet) status(`${o.label}: done`, 'ok');
     return data;
   } catch (e) {
-    reportError(e, o.label);
+    reportError(e, o.label, !o.offline);
+    o.onError?.(e);
     return undefined;
   } finally {
     setJob('');
@@ -243,7 +246,7 @@ async function compute(label, op, args = {}) {
   }
 }
 
-function reportError(e, label) {
+function reportError(e, label, hint = true) {
   const code = e instanceof RpcError ? e.code : 'internal';
   const msg = e?.message || CODE_TEXT[code];
   if (code === 'cancelled') {
@@ -251,7 +254,7 @@ function reportError(e, label) {
     log.warn(`${label}: stopped by the user`);
     return;
   }
-  const tail = {
+  const tail = hint && {
     op: 'Check the module, session and unlock level.',
     blocked: 'Nothing was sent. This is the send guard: the page asked for something it had not confirmed.',
     adapter: 'Check the adapter and the wiring, then connect again.',
@@ -356,6 +359,10 @@ function markDisconnected() {
 
 // ---------------------------------------------------------------- module info
 
+/** Identity DIDs that name a VBF; hardware and assembly numbers do not. */
+const SOFTWARE_DIDS = new Set(['F188', 'F120', 'F124', 'F125', 'F108', 'F10A']);
+const PART_NUMBER = /^[A-Z0-9]{3,6}-[A-Z0-9]{3,8}-[A-Z0-9]{1,5}$/;
+
 async function identify() {
   const m = currentModule();
   if (!m) return status('No module selected. Pick one in the top bar.', 'bad');
@@ -385,7 +392,18 @@ async function identify() {
     const ok = await copyText(rows.map(r => r.join('\t')).join('\n'));
     copy.textContent = ok ? 'Copied' : 'Copy failed';
   });
-  await confirmDialog({ title: `Module info: ${name}`, rows, extra: copy, confirmText: 'Close', single: true });
+  const parts = d.info.filter(i => SOFTWARE_DIDS.has(i.did) && PART_NUMBER.test(i.value ?? '')).map(i => i.value);
+  const get = el('button', { type: 'button', text: 'Get its VBF files' });
+  let wanted = false;
+  get.addEventListener('click', () => { wanted = true; $('dlg').close(); });
+  await confirmDialog({
+    title: `Module info: ${name}`, rows, confirmText: 'Close', single: true,
+    extra: el('p', { class: 'controls' }, copy, ...(parts.length ? [get] : [])),
+  });
+  if (wanted) {
+    selectTab('files');
+    bus.emit('files', parts);
+  }
   return undefined;
 }
 

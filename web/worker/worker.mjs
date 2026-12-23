@@ -15,6 +15,7 @@ import { connect } from '../transport/adapter.mjs';
 import { Guard } from '../transport/guard.mjs';
 import { grantFor, describe } from './grants.mjs';
 import { setHidden } from '../transport/clock.mjs';
+import { VbfFiles } from './files.mjs';
 
 /**
  * Every Python module the core needs, mounted flat into /app.
@@ -23,9 +24,9 @@ import { setHidden } from '../transport/clock.mjs';
  */
 const PY_FILES = ['vbf.py', 'vbflasher.py', 'ecu_db.py', 'ford_seckey.py',
   'cgea_seckey.py', 'defs.py', 'gui_backend.py', 'gui_ops.py',
-  'web_api.py', 'web_shim.py'];
+  'vbf_fetch.py', 'web_api.py', 'web_shim.py'];
 const PY_DIRS = ['../py/', '../../', './'];
-const SBL_DIRS = ['../sbl/', '../../sbl/'];
+const SBL_DIRS = ['../../sbl/'];           // development tree only; a build has none
 const DEFS_GZ_DIRS = ['../defs/', '../../defs/'];
 const DEFS_PATH = '/app/defs/vbflasher_defs.sqlite';
 const FLUSH_MS = 50;                       // at most 20 posts/s of log and trace
@@ -114,6 +115,10 @@ export function createWorker(env = {}) {
     }
     throw new Error(`${name} is not on this server (${last?.message ?? 'no reason'})`);
   };
+  const files = new VbfFiles({
+    fetch: env.fetch ?? ((...a) => fetch(...a)), url: p => rel(p).href,
+    caches: typeof caches === 'object' ? caches : null,
+  });
   const guard = new Guard({ note: t => out.log(t, 'warn') });
 
   let py = null;
@@ -154,6 +159,12 @@ export function createWorker(env = {}) {
       + "sys.path.insert(0, '/app')\n"
       + "import vbf, vbflasher as vf, gui_backend as B, gui_ops as G\n"
       + "import ecu_db, defs as D, web_shim, web_api\n"
+      // SystemExit would also end Pyodide's event loop task as an uncaught error.
+      + "def _call(op, args):\n"
+      + "    try:\n"
+      + "        return web_api.call(op, args)\n"
+      + "    except SystemExit as e:\n"
+      + "        raise B.OpError(str(e)) from None\n"
       + "def _sbl_names(txid):\n"
       + "    p = ecu_db.get_profile(txid)\n"
       + "    if p is None:\n"
@@ -185,7 +196,7 @@ export function createWorker(env = {}) {
   async function runPython(op, args) {
     py.globals.set('_op', op);
     py.globals.set('_args', JSON.stringify(args ?? {}));
-    const json = await py.runPythonAsync('web_api.call(_op, _args)');
+    const json = await py.runPythonAsync('_call(_op, _args)');
     return JSON.parse(json);
   }
 
@@ -216,6 +227,15 @@ export function createWorker(env = {}) {
         name: adapter.name, detail: adapter.detail,
         buses: adapter.buses, maxRequest: adapter.maxRequest,
       };
+    },
+
+    async vbf_get(args, id) {
+      const f = await getVbf(args?.pn, {
+        cancelled: () => cancelled,
+        progress: (done, total) => out.event(id, { kind: 'download', done, total }),
+      });
+      if (!f.large) out.log(`${f.pn}: ${f.bytes.length} bytes from ${f.source}, part number and CRCs match`);
+      return f;
     },
 
     /** Rewire without reconnecting: the next conversation routes to the new bus. */
@@ -284,6 +304,40 @@ export function createWorker(env = {}) {
     },
   };
 
+  /**
+   * A VBF by part number, checked: its header names that part and every CRC is
+   * right. Only checked files are kept, and a kept one is checked again.
+   */
+  async function getVbf(pn, opts) {
+    const f = await files.get(pn, opts);
+    if (f.large) return f;
+    const tmp = `/tmp/${f.pn}.vbf`;
+    py.FS.writeFile(tmp, f.bytes);
+    try {
+      f.info = await runPython('vbf_info', { path: tmp, pn: f.pn });
+    } catch (e) {
+      await files.forget(f.pn);
+      throw coded('op', errorText(e));
+    } finally { py.FS.unlink(tmp); }
+    if (f.source !== 'cache') await files.keep(f.pn, f.bytes);
+    return f;
+  }
+
+  /** SHA-256 of the boot loaders known at build time: {part number: hex}. */
+  let pins = null;
+  async function getSbl(name) {
+    const f = await getVbf(name);
+    if (f.large) throw new Error(`${name} is far too large for a boot loader`);
+    pins ??= JSON.parse(new TextDecoder().decode(await readFile('../sbl.sha256.json')));
+    const got = [...new Uint8Array(await crypto.subtle.digest('SHA-256', f.bytes))]
+      .map(b => b.toString(16).padStart(2, '0')).join('');
+    if (pins[f.pn] && pins[f.pn] !== got) {
+      await files.forget(f.pn);
+      throw new Error(`${name} differs from the known boot loader; not used`);
+    }
+    return f;
+  }
+
   /** CCC work needs the module's own SBL file in /app/sbl. */
   async function mountSbls(args) {
     const m = args?.module ?? args?.plan?.module ?? null;
@@ -293,13 +347,18 @@ export function createWorker(env = {}) {
     const names = py.runPython('_sbl_names(_txid)').toJs();
     for (const n of names) {
       if (sbls.has(n)) continue;
+      let from, bytes;
       try {
-        py.FS.writeFile(`/app/sbl/${n}`, await readAny(SBL_DIRS, encodeURIComponent(n)));
-        sbls.add(n);
-        out.log(`loaded boot loader ${n}`);
+        if (env.readFile && !env.fetch) throw new Error('no download service here');   // Node tests
+        ({ source: from, bytes } = await getSbl(n));
       } catch (e) {
-        out.log(`boot loader ${n} is not on this server: ${errorText(e)}`, 'warn');
+        bytes = await readAny(SBL_DIRS, encodeURIComponent(n)).catch(() => null);
+        from = 'the development tree';
+        if (!bytes) { out.log(`boot loader ${n}: ${errorText(e)}`, 'warn'); continue; }
       }
+      py.FS.writeFile(`/app/sbl/${n}`, bytes);
+      sbls.add(n);
+      out.log(`boot loader ${n} from ${from}`);
     }
   }
 

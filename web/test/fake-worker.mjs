@@ -426,6 +426,19 @@ const OPS = {
     return { bytes: total, cached: false };
   },
 
+  async vbf_get(args) {
+    const pn = String(args.pn).toUpperCase();
+    for (let i = 1; i <= 4; i++) {
+      checkStop();
+      post({ type: 'event', id: currentId, data: { kind: 'download', done: i * 4000, total: 16000 } });
+      await sleep(40);
+    }
+    if (pn.startsWith('XX')) throw Object.assign(new Error(`${pn}: the download service does not have this part number`), { code: 'op' });
+    if (pn.startsWith('BIG')) return { pn, large: true, size: 90 * 1048576, href: `ids/fdrs/${pn}_1.VBF` };
+    return { pn, bytes: new Uint8Array(16000).fill(7), source: 'IDS',
+      info: { part: pn, type: 'EXE', ecu: 0x730, call: null, blocks: 2, payload: 15000 } };
+  },
+
   async modules() {
     return { modules: MODULES.map(m => ({ ...m })) };
   },

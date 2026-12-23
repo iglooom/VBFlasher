@@ -19,6 +19,7 @@ import time
 
 import defs as D
 import ecu_db
+import vbf_fetch
 import gui_backend as B
 import gui_ops as G
 import vbf
@@ -794,7 +795,19 @@ def op_xml_asbuilt_load(a):
     return {"vin": vin, "indir": indir, "image": _hx(img)}
 
 
+def op_vbf_info(a):
+    """Check a downloaded VBF: intact, and really the part that was asked for."""
+    pn = _get(a, "pn", required=True)
+    try:
+        v = vbf_fetch.check(_get(a, "path", required=True), vbf_fetch.part_number(pn))
+    except vbf_fetch.FetchError as e:
+        raise B.OpError(str(e))
+    return {"part": v.part, "type": v.ptype, "ecu": v.ecu, "call": v.call,
+            "blocks": len(v.blocks), "payload": v.total_payload()}
+
+
 OPS = {
+    "vbf_info": op_vbf_info,
     "modules": op_modules, "defs_open": op_defs_open, "ident": op_ident,
     "scan": op_scan, "reset": op_reset,
     "dtc_read": op_dtc_read, "dtc_scan": op_dtc_scan,

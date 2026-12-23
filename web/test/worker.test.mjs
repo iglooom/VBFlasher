@@ -264,7 +264,7 @@ test('the whole CCC path: locate, read, plan, write one byte, read back', async 
   assert.equal(locate.sbl.name, 'DV6T-14C097-AB.vbf');
   assert.ok(locate.sbl.path.startsWith('/app/sbl/'));
   assert.ok(Number.isInteger(locate.sbl.call));
-  assert.match(page.logs(), /loaded boot loader DV6T-14C097-AB\.vbf/);
+  assert.match(page.logs(), /boot loader DV6T-14C097-AB\.vbf from the development tree/);
 
   const read = await ok('ccc_read', { module: mod, locate });
   assert.equal(read.image.length, 1024);

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
@@ -37,11 +38,11 @@ test('stage.py builds web/dist from the allow-list', async () => {
     'pyodide/pyodide.mjs', 'pyodide/pyodide.asm.mjs', 'pyodide/pyodide.asm.wasm',
     'pyodide/python_stdlib.zip', 'pyodide/pyodide-lock.json',
     'defs/defs.sqlite.gz', 'defs/defs.sqlite.gz.sha256', 'version.json',
-    'sbl/DV6T-14C097-AB.vbf']) {
+    'worker/files.mjs', 'py/vbf_fetch.py', 'sbl.sha256.json']) {
     assert.ok(await exists(path.join(DIST, f)), `${f} is missing from the build`);
   }
   // Nothing that is not on the list.
-  for (const f of ['stage.py', 'package.json', 'test/guard.test.mjs',
+  for (const f of ['sbl', 'stage.py', 'package.json', 'test/guard.test.mjs',
     'test/worker.test.mjs', 'test/transport.test.mjs', 'node_modules', '.gitignore']) {
     assert.ok(!(await exists(path.join(DIST, f))), `${f} must not be deployed`);
   }
@@ -67,21 +68,61 @@ test('a missing file on the allow-list fails the build loudly', async () => {
     '    print("NO ERROR")',
     'except SystemExit as e:',
     '    print("EXIT:", e)',
-    'try:',
-    '    stage.build(sbl_names={"not-a-real-sbl.vbf"}, quiet=True)',
-    '    print("NO ERROR 2")',
-    'except SystemExit as e:',
-    '    print("EXIT2:", e)',
   ].join('\n');
   const { stdout } = await run('python3', ['-c', py]);
   assert.match(stdout, /EXIT: stage: page file is missing: \/nonexistent\/page.html/);
-  assert.match(stdout, /EXIT2: stage: boot loader is missing: .*not-a-real-sbl\.vbf/);
-  await run('python3', ['stage.py', '--quiet']);          // leave a good build behind
+});
+
+/** A stand-in for the part-search service, serving the repository's own SBLs. */
+async function partSearch() {
+  const hits = [];
+  const srv = http.createServer(async (req, res) => {
+    hits.push(req.url);
+    const m = /^\/file\/([A-Z0-9-]+)$/.exec(req.url);
+    const f = m && await fs.readFile(path.join(WEB, '..', 'sbl', `${m[1]}.vbf`)).catch(() => null);
+    if (f) return res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': f.length }).end(f);
+    if (req.url.startsWith('/fdrs/big')) return res.writeHead(302, { location: 'https://storage.example/big' }).end();
+    return res.writeHead(404, { 'content-type': 'application/json' }).end('{"ok":false,"message":"no such part"}');
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${srv.address().port}`, hits, close: () => srv.close() };
+}
+
+test('ids/ passes on exactly the three download endpoints', async () => {
+  const ids = await partSearch();
+  const { origin, stop } = await serve(ids.url);
+  try {
+    const good = await fetch(`${origin}/ids/file/DV6T-14C097-AB`);
+    assert.equal(good.status, 200);
+    assert.deepEqual(Buffer.from(await good.arrayBuffer()), await fs.readFile(path.join(WEB, '../sbl/DV6T-14C097-AB.vbf')));
+    const missing = await fetch(`${origin}/ids/file/XX1T-14C097-AB`);
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).ok, false);
+    const big = await fetch(`${origin}/ids/fdrs/big_1.VBF`, { redirect: 'manual' });
+    assert.equal(big.status, 302);
+    assert.equal(big.headers.get('location'), 'https://storage.example/big');
+
+    const n = ids.hits.length;
+    for (const p of ['/ids/', '/ids/healthz', '/ids/api/cache', '/ids/api/part/DV6T-14C097-AB', '/ids/file/../healthz',
+      '/ids/file/a%2f..%2fhealthz', '/ids/fdrs/..', '/ids/file/DV6T-14C097-AB?x=1', '/ids//example.com/x']) {
+      assert.equal(await rawStatus(origin, p), 400, p);
+    }
+    assert.equal(ids.hits.length, n, 'nothing else reached the service');
+  } finally { stop(); ids.close(); }
+
+  const dead = await serve();                              // service unreachable
+  try { assert.equal((await fetch(`${dead.origin}/ids/file/DV6T-14C097-AB`)).status, 502); } finally { dead.stop(); }
+});
+
+/** fetch() normalises "..", so send the path as it is. */
+const rawStatus = (origin, p) => new Promise((res, rej) => {
+  const u = new URL(origin);
+  http.get({ host: u.hostname, port: u.port, path: p }, r => { r.resume(); res(r.statusCode); }).on('error', rej);
 });
 
 /** Start stage.py --serve on a free port; returns {origin, stop}. */
-async function serve() {
-  const p = spawn('python3', ['stage.py', '--serve', '--port', '0', '--no-build'],
+async function serve(ids = 'http://127.0.0.1:9') {
+  const p = spawn('python3', ['stage.py', '--serve', '--port', '0', '--no-build', '--ids-url', ids],
     { cwd: WEB, env: { ...process.env, STAGE_QUIET: '1' } });
   let buf = '';
   const origin = await new Promise((res, rej) => {
@@ -113,7 +154,7 @@ test('the test server serves web/dist only, with the right types', async () => {
       '/pyodide/python_stdlib.zip': /application\/zip/,
       '/defs/defs.sqlite.gz': /application\/gzip/,
       '/py/vbf.py': /text\/x-python/,
-      '/sbl/DV6T-14C097-AB.vbf': /application\/octet-stream/,
+      '/sbl.sha256.json': /application\/json/,
     };
     for (const [url, type] of Object.entries(types)) {
       const r = await fetch(origin + url, { method: 'HEAD' });
@@ -224,7 +265,8 @@ class Cdp {
 test('the staged build runs the whole flow in headless Chrome (?mock)', async t => {
   const chrome = await run(CHROME, ['--version']).catch(() => null);
   if (!chrome) return t.skip(`${CHROME} is not installed`);
-  const { origin, stop } = await serve();
+  const ids = await partSearch();
+  const { origin, stop } = await serve(ids.url);
   const cdp = await Cdp.launch('about:blank');
   try {
     await cdp.send('Runtime.enable');
@@ -306,6 +348,7 @@ test('the staged build runs the whole flow in headless Chrome (?mock)', async t 
     const locate = await must('ccc_locate', { module: mod });
     assert.equal(locate.addr, 0x8000);
     assert.equal(locate.sbl.name, 'DV6T-14C097-AB.vbf');
+    assert.ok(ids.hits.includes('/file/DV6T-14C097-AB'), 'the boot loader came from the download service');
     const read = await must('ccc_read', { module: mod, locate });
     assert.equal(read.image.length, 1024);
     const want = read.image.slice(0, 2) === 'AA' ? '55' : 'AA';
@@ -374,5 +417,6 @@ test('the staged build runs the whole flow in headless Chrome (?mock)', async t 
   } finally {
     await cdp.close();
     stop();
+    ids.close();
   }
 });
