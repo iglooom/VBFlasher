@@ -77,6 +77,8 @@ function syncTopBar() {
     o.disabled = live && o.value !== '' && !state.buses.includes(o.value);
   }
   $('ident').disabled = state.busy || !live;
+  // A running job belongs to the module it was started for.
+  for (const id of ['module', 'modsearch', 'customtx']) $(id).disabled = state.busy;
   $('defsload').disabled = state.busy || Boolean(state.defs);
   const chip = $('conn');
   chip.textContent = live

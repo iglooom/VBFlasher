@@ -1171,10 +1171,8 @@ test('Configuration: the definition picker says how it matched and warns when it
 
     // Identify first, and the same definition is now an exact match.
     await settle(page, `[...document.querySelectorAll('#panel-config button')]
-      .find(b => b.textContent === 'Identify module').click()`, 'identified|did not answer');
+      .find(b => b.textContent === 'Identify module').click()`, 'its exact definition|did not answer');
     assert.match(await page.text('#cfgident'), /F110: MK1T-14C204-AC/);
-    await page.ev(`[...document.querySelectorAll('#panel-config button')]
-      .find(b => b.textContent === 'Suggest definitions').click()`);
     await page.waitFor('/exact F110 match/.test(document.getElementById("cfgdefnote").textContent)',
       { what: 'the exact-match note' });
     note = await page.text('#cfgdefnote');
@@ -1188,6 +1186,64 @@ test('Configuration: the definition picker says how it matched and warns when it
     })()`);
     await page.waitFor('document.querySelectorAll("#panel-config .cfgrow").length === 24',
       { what: 'the IPC definition' });
+  });
+}, { timeout: 90_000 });
+
+/** BCM with its definition, a few DIDs read and one list field changed. */
+const cfgFilter = (page, text) => page.ev(`(() => { const f = document.getElementById('cfgfilter');
+  f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event('input')); })()`);
+async function cfgWithEdit(page) {
+  await selectModule(page, 'BCM');
+  await cfgDefinition(page);
+  await cfgFilter(page, 'Wireless charging — Charger enable');
+  await cfgRead(page);
+  await page.ev(`[...document.querySelectorAll('#panel-config .cfgrow')].find(x => !x.hidden)
+    .querySelector('.cfghead').click()`);
+  await page.waitFor('document.querySelector("#panel-config .cfgfield select") !== null', { what: 'the fields' });
+  await page.ev(`(() => { const s = document.querySelector('#panel-config .cfgfield select');
+    s.value = '3'; s.dispatchEvent(new Event('change')); })()`);
+  await page.waitFor('document.querySelector("#panel-config .cfgrow.changed") !== null', { what: 'the edit' });
+}
+
+test('Configuration: Identify picks and loads the best definition by itself', async () => {
+  await withPage(async page => {
+    await connect(page);
+    await selectModule(page, 'BCM');
+    await page.click('#tab-config');
+    await settle(page, `[...document.querySelectorAll('#panel-config button')]
+      .find(b => b.textContent === 'Identify module').click()`, 'its exact definition');
+    assert.equal(await page.ev('document.querySelectorAll("#panel-config .cfgrow").length'), 1522);
+    assert.equal(await page.ev('document.getElementById("cfgdef").selectedIndex'), 0);
+    assert.match(await page.text('#cfgdefnote'), /exact F110 match/);
+  });
+}, { timeout: 60_000 });
+
+test('Configuration: values and edits stay with the module they came from', async () => {
+  await withPage(async page => {
+    await connect(page);
+    await cfgWithEdit(page);                             // BCM: read, one unwritten edit
+    const changed = () => page.ev('document.querySelectorAll("#panel-config .cfgrow.changed").length');
+    assert.equal(await changed(), 1);
+    await selectModule(page, 'IPC');
+    assert.equal(await page.ev('document.querySelectorAll("#panel-config .cfgrow").length'), 0);
+    await page.ev(`[...document.querySelectorAll('#panel-config button')]
+      .find(b => b.textContent.startsWith('Write changed')).click()`);
+    await page.waitFor('/Nothing changed/.test(document.getElementById("result").textContent)');
+
+    // The other module's backup holds only what was read from it.
+    await settle(page, `[...document.querySelectorAll('#panel-config button')]
+      .find(b => b.textContent === 'Identify module').click()`, 'definition');
+    await cfgFilter(page, '');
+    const shown = await page.ev('document.querySelectorAll("#panel-config .cfgrow").length');
+    await cfgRead(page);
+    const n = await page.ev(`(async () => { const b = await import('./app/backup.js');
+      return Object.keys((await b.latestForSession(0x720, 'config')).values).length; })()`);
+    assert.ok(n > 0 && n <= shown, `${n} values in the IPC backup, ${shown} DIDs in its definition`);
+
+    await cfgFilter(page, 'Wireless charging — Charger enable');
+    await selectModule(page, 'BCM');                     // the edit is still there
+    assert.equal(await page.ev('document.querySelectorAll("#panel-config .cfgrow").length'), 1522);
+    await page.waitFor('document.querySelectorAll("#panel-config .cfgrow.changed").length === 1', { what: 'the edit again' });
   });
 }, { timeout: 90_000 });
 
@@ -1808,7 +1864,6 @@ test('Configuration and Central config work end to end on the real worker', asyn
     await press('config', 'Identify module');
     await page.waitFor('!app.state.busy && /DV6T/.test(document.getElementById("panel-config").textContent)',
       { timeout: 60_000, what: 'F111 in the tab' });
-    await press('config', 'Suggest definitions');
     await page.waitFor('document.querySelectorAll("#panel-config .cfgrow").length > 100',
       { timeout: 60_000, what: 'a real definition' });
     await page.ev(`(() => { const f = document.getElementById('cfgfilter');

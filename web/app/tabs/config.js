@@ -121,6 +121,12 @@ export function create(ctx) {
       .map(k => `${k}: ${ident[k] || '—'}`).join('   ');
     identLbl.className = 'note';
     ctx.status(`${mod.short || mod.name} identified.`, 'ok');
+    await suggest();
+    if (def && ctx.module()?.txid === mod.txid) {
+      ctx.status(`${mod.short || mod.name} identified; using ${def.spec || def.label}`
+        + (isExact(def) ? ', its exact definition.' : ', the closest definition. Verify it before writing.'),
+      isExact(def) ? 'ok' : 'warn');
+    }
     return undefined;
   }
 
@@ -134,7 +140,7 @@ export function create(ctx) {
       model: model.value.trim() || null,
       year: year.value ? Number(year.value) : null,
     });
-    if (d) fillDefs(d.definitions, 'suggested');
+    if (d && ctx.module()?.txid === m.txid) await fillDefs(d.definitions, 'suggested');
     return undefined;
   }
 
@@ -143,11 +149,11 @@ export function create(ctx) {
     const d = await ctx.compute('Search definitions', 'cfg_search', {
       text: search.value.trim(), txid: m?.txid ?? null,
     });
-    if (d) fillDefs(d.definitions, 'found');
+    if (d && ctx.module()?.txid === m?.txid) await fillDefs(d.definitions, 'found');
     return undefined;
   }
 
-  function fillDefs(defs, how) {
+  async function fillDefs(defs, how) {
     defSel.replaceChildren(...(defs ?? []).map(d => {
       const o = el('option', {
         value: d.id,
@@ -163,21 +169,23 @@ export function create(ctx) {
       return;
     }
     ctx.status(`${defs.length} definition(s) ${how}.`, 'ok');
-    loadDef();
+    await loadDef();
   }
+
+  const isExact = d => /exact/i.test(d.match || '');
 
   async function loadDef() {
     const opt = defSel.selectedOptions[0];
     def = opt?._def ?? null;
     if (!def) return;
-    const exact = /exact/i.test(def.match || '');
+    const wanted = def, exact = isExact(def);
     defNote.textContent = exact
       ? `matched: ${def.match}`
       : `matched: ${def.match} — VERIFY before writing: this is not an exact F110 match, `
         + 'the field layout may not be this module\'s.';
     defNote.className = exact ? 'note ok' : 'note warn';
     const d = await ctx.compute(`Load definition ${def.label}`, 'cfg_load', { defId: def.id });
-    if (!d) return;
+    if (!d || def !== wanted) return;                 // another definition or module by now
     rows = d.dids ?? [];
     byDid = new Map(rows.map(r => [r.did, r]));
     build();
@@ -745,7 +753,39 @@ export function create(ctx) {
       x.disabled = b;
     }
   });
-  ctx.on('module', () => {
+  // Values, edits and the definition belong to one module: put them aside when
+  // another is picked, or its backup and its writes would contain them.
+  let shownTx = null;
+  const aside = new Map();                 // txid -> what swapModule() saved
+  const refill = (o, from) => { for (const k of Object.keys(o)) delete o[k]; Object.assign(o, from); };
+
+  function swapModule(txid) {
+    aside.set(shownTx, {
+      orig: { ...orig }, cur: { ...cur }, errors: { ...errors }, fromFile: [...fromFile],
+      decoded, def, rows, lastBackup, options: [...defSel.children], defId: defSel.value,
+      note: defNote.textContent, noteClass: defNote.className,
+    });
+    const s = aside.get(txid);
+    shownTx = txid;
+    refill(orig, s?.orig);
+    refill(cur, s?.cur);
+    refill(errors, s?.errors);
+    fromFile.clear();
+    for (const d of s?.fromFile ?? []) fromFile.add(d);
+    decoded = s?.decoded ?? {};
+    def = s?.def ?? null;
+    rows = s?.rows ?? [];
+    byDid = new Map(rows.map(r => [r.did, r]));
+    lastBackup = s?.lastBackup ?? null;
+    defSel.replaceChildren(...(s?.options ?? []));
+    defSel.value = s?.defId ?? '';
+    defNote.textContent = s?.note ?? '';
+    defNote.className = s?.noteClass ?? 'note';
+    build();
+  }
+
+  ctx.on('module', m => {
+    if ((m?.txid ?? null) !== shownTx) swapModule(m?.txid ?? null);
     ident = {};
     identLbl.textContent = 'not identified — press Identify (reads F110/F111/F113/F188)';
     identLbl.className = 'note';
