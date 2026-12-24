@@ -1953,7 +1953,15 @@ def _session_and_unlock(args, profile, ecu):
     if args.secret is not None:
         secret = secret_from_arg(args.secret, algo)
     else:
-        secret = profile.pick_secret(hw, level)
+        sw = ()
+        # own firmwares share the OEM F111 (our IPC: EJ7T-14F094 + F188 GLFW-...): the live F188 picks their rule
+        if any(getattr(r, "sw_prefix", "") and r.level in (level, None)
+               for r in getattr(profile, "secrets", ())):
+            sr = ecu.req("22F188", timeout=args.timeout, what="22 F188")
+            if sr is not None and sr and sr[0] == 0x62 and len(sr) >= 3:
+                sw = (_ascii_sanitize(sr[3:]).strip(),)
+                print(f"   F188: {sw[0]!r}")
+        secret = profile.pick_secret(hw, level, sw)
         if secret is None:
             raise SystemExit(
                 f"--unlock: no secret for {profile.name} F111 {hw!r} "
@@ -2034,7 +2042,9 @@ def _pick_definition(db, profile, ecu, args):
         return hit[0]
     payload, _, _ = _read_did(ecu, "F110", args.timeout)
     f110 = payload.decode("ascii", "replace").strip("\x00 ") if payload else None
-    cands = db.candidates(profile.txid, f110)
+    p188, _, _ = _read_did(ecu, "F188", args.timeout)
+    f188 = p188.decode("ascii", "replace").strip("\x00 ") if p188 else None
+    cands = db.candidates(profile.txid, f110, f188=f188)
     if not cands:
         raise SystemExit(f"no definition for 0x{profile.txid:03X} (F110 {f110 or '-'}) "
                          "in the defs DB; use readdid for raw values")

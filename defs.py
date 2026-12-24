@@ -150,7 +150,7 @@ class DidDef:
 
     @property
     def is_config(self):
-        return self.writable and 0xDE00 <= self.did <= 0xDEFF
+        return self.writable and (0xDE00 <= self.did <= 0xDEFF or self.did_type == "firmware-config")
 
 
 @dataclass
@@ -174,6 +174,20 @@ class ModuleDef:
         return (f"{self.acronym or '?'} — {who}  [{self.origin}, "
                 f"{self.did_count} DIDs / {self.config_count} writable]"
                 + (f"  ({self.match})" if self.match else ""))
+
+
+# Own firmwares without an F110 Part II spec: definition spec chosen by a software part prefix (F188).
+# GLFW-14C026 = our IPC PPC firmware (IPC/ppc-fw, F188 GLFW-14C026-NNN; defs from its mk_vbflasher_defs.py).
+OWN_FW_SPECS = {"GLFW-14C026": "GLFW-14C026"}
+
+
+def own_fw_spec(sw):
+    """Definition spec for a live software part (F188) of one of our own firmwares, else None."""
+    s = norm_spec(sw) or ""
+    for pre, spec in OWN_FW_SPECS.items():
+        if s.startswith(pre):
+            return spec
+    return None
 
 
 def norm_spec(pn):
@@ -220,8 +234,8 @@ class Defs:
         return [ModuleDef(*r, match=match) for r in rows]
 
     # -- matching -----------------------------------------------------------
-    def candidates(self, address=None, f110=None, model=None, year=None):
-        """Ranked definitions for a live module. Exact F110 spec first, then
+    def candidates(self, address=None, f110=None, model=None, year=None, f188=None):
+        """Ranked definitions for a live module. Own firmware (F188 prefix, OWN_FW_SPECS) first, exact F110 spec, then
         same-spec-family siblings (nearest suffix), then vehicle
         (model/year/address) definitions, then same-address leftovers."""
         out, seen = [], set()
@@ -232,6 +246,10 @@ class Defs:
                     seen.add(m.id)
                     out.append(m)
 
+        own = own_fw_spec(f188)
+        if own:
+            add(self._mods("spec=? ORDER BY priority, did_count DESC", (own,),
+                           f"own firmware {norm_spec(f188)}"))
         spec = norm_spec(f110)
         if spec:
             add(self._mods("spec=? ORDER BY priority, did_count DESC", (spec,),
@@ -261,8 +279,10 @@ class Defs:
                 order = {id(m): i for i, m in enumerate(veh)}
                 veh.sort(key=lambda m: (m.priority > 1, order[id(m)]))
                 add(veh)
-            add(self._mods("address=? AND kind='spec' ORDER BY spec DESC", (address,),
-                           "same address"))
+            # own-firmware specs only through their F188 (a stock module at that address never runs them)
+            own_specs = tuple(OWN_FW_SPECS.values())
+            add(self._mods("address=? AND kind='spec' AND spec NOT IN (%s) ORDER BY spec DESC"
+                           % ",".join("?" * len(own_specs)), (address,) + own_specs, "same address"))
         return out
 
     def search(self, text, address=None, limit=400):

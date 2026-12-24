@@ -98,6 +98,7 @@ class Link:
         self.ecu = Ecu(target.iface, target.txid, target.rx, execute=True, logfile=self.logf)
         self.ka = None
         self.hw = None
+        self._sw = None                 # live F188 for sw_prefix secret rules (sw_parts)
 
     def __enter__(self):
         return self
@@ -170,11 +171,12 @@ class Link:
             if hw is None:
                 p, _ = self.read(0xF111)
                 hw = self.hw = text(p) if p else ""
-            secret = prof.pick_secret(hw or "", level)
+            sw = self.sw_parts()
+            secret = prof.pick_secret(hw or "", level, sw)
             if secret is None:
                 raise OpError(f"no secret in ecu_db for {prof.name} F111 {hw!r} level {level}")
             # keygen follows the same rule (CGEA IPMA: 16-byte HMAC seeds)
-            algo = prof.pick_algo(hw or "", level)
+            algo = prof.pick_algo(hw or "", level, sw)
         args = SimpleNamespace(session=None, unlock=True, sec_level=level, secret=secret,
                                hw=None, timeout=5.0, seed_delay=vf.SEED_DELAY, algo=algo)
         if settle:
@@ -183,6 +185,17 @@ class Link:
             vf._session_and_unlock(args, prof or _Anon(), self.ecu)
         except SystemExit as e:
             raise OpError(str(e))
+
+    def sw_parts(self):
+        """Live software part (F188), for ecu_db rules with a sw_prefix (own firmwares share the OEM F111).
+        Read once only when the profile has such a rule."""
+        prof = self.t.profile
+        if not prof or not any(r.sw_prefix for r in prof.secrets):
+            return ()
+        if getattr(self, "_sw", None) is None:
+            p, _ = self.read(0xF188)
+            self._sw = (text(p),) if p else ()
+        return self._sw
 
     def start_keepalive(self, period=1.5):
         if self.ka is None:

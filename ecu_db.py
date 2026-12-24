@@ -266,6 +266,9 @@ ECUS = {
             SecretRule("", 3, "8408F57701"),
             SecretRule("EJ7T-14F094", 3, "0000DCBF06"),
             SecretRule("EJ7T-14F094", 1, "00004A7722"),
+            # our own PPC firmware on the EJ7T board (F188 GLFW-14C026-NNN, IPC/ppc-fw cfg.c cfg_sec_secret):
+            # application 27 03 = the Kuga 2 IPC level-3 secret (the LS7T DF3A1469C2 is accepted too)
+            SecretRule("EJ7T-14F094", 3, "8408F57701", sw_prefix="GLFW-"),
             SecretRule("DM5T-14F094", 3, "0102030405"),
             SecretRule("DM5T-14F094", 1, "EC6D038211"),
         ),
@@ -675,7 +678,10 @@ ECUS = {
         # with the SHA-256 recomputed all load fine (34/36/37 OK) but the start
         # answers 7F 31 22; the stock file starts before and after. There is no
         # 31 01 0212 routine (NRC 31 in PBL and SBL), so nothing extra to send.
-        # Flashing is NOT proven. The rest is read from the resident bootloader
+        # Flashing is proven on the bench (2026-12-23, stock data, finalise 10 02) for
+        # the config 14G144 and the RH850 app block of 14G139. The Linux route is
+        # proven with a 372 KiB package of our own; the 85 MiB image of 14G139 is
+        # NOT flashed yet. The rest is read from the bootloader
         # (dumped 2026-12-23 over the RH850 console, ../TCU/backup/):
         #   - erase accepts only the exact VBF regions (0x20000/0xB8000,
         #     0xD8000/0x8000) or any request in the 0x10000000 region;

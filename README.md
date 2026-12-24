@@ -150,7 +150,23 @@ with the published SecurityAccess level (the IPMA needs `10 03` + `27 03` even
 to read). A UCDS layout with fields replaces the IDS layout of the same DID; the
 IDS session/security for that DID is kept (for the BCM catalogue its access class
 wins). Layouts and DID sets are content-deduplicated; part-number lists and
-security bytes are not copied. Rebuild after IDSdb changes:
+security bytes are not copied.
+
+**Our own IPC firmware** (`GLFW-14C026`, `../IPC/ppc-fw`) has no F110: its definition is matched on
+F188 = `GLFW-14C026-NNN` (`defs.OWN_FW_SPECS`; never offered for a stock IPC). It lists every configuration DID
+the firmware serves, all writable in Show config: `DE00`..`DE09` (LS7T as-built items with IDS names and
+states), `FD30` (own block: board items 0..7, fuel gauge F/E litres, chime tone sets, the feature / menu-row
+bits incl. oil life) and `FD31` (keypad ladder + park input); `FD10` odometer status read-only (seed it with
+`odo.py`). Writes use `10 03` + `27 03` with the Kuga 2 IPC level-3 secret, picked by the ecu_db rule with
+`sw_prefix="GLFW-"` (the live F188 is read for it). The firmware checks every write (e.g. FD30: F 10..200 L,
+E below F, undefined bits NRC 31). Scaled numbers are edited as raw (fuel 62.5 L = 625). The JSON is generated
+from the firmware's own tables: regenerate it after a configuration change in ppc-fw, then rebuild the DB:
+
+```bash
+python3 ../IPC/ppc-fw/emu/tools/mk_vbflasher_defs.py && python3 tools/build_defs.py
+```
+
+Rebuild after IDSdb changes:
 
 ```bash
 python3 tools/build_defs.py         # ~10 s
@@ -883,7 +899,10 @@ and `config` work in the default session, decoded with the module's exact spec
 (`67 02` / `67 04`, 2026-12-23). The SBL `LB5T-14G141-SA` starts (`--test-sbl`,
 live-proven). The bootloader checks its signature in `31 01 0301`: a modified SBL
 downloads normally but is refused with NRC 22, even with its SHA-256 recomputed.
-Config writes and flashing have not been tried yet. The flash plan ends with `31 01 0304`,
+Flashing works for the config part (stock `LB5T-14G144-SR`) and for the RH850 application
+alone (`../TCU/LB5T-14G139-SR_rh850_only.vbf`), both on the bench, 2026-12-23. The route to
+Linux is proven with a small package of our own (`../TCU/LB5T-14G139-SR_small_linux_test.vbf`);
+the full 85 MiB image and config writes have not been tried yet. The flash plan ends with `31 01 0304`,
 which must answer `71 01 0304 10 02`: that routine checks the RSA signatures of the RH850
 software and marks the blocks valid, and without it the module stays in its bootloader (read
 from the bootloader dump, see `../TCU/README.md`). `14G139` also carries an 85 MiB Linux image;

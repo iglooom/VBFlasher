@@ -680,7 +680,7 @@ class ModulesTab(QWidget):
         vals = [B.text(res.get(d)) for d in ("F111", "F188", "F110", "F113", "F124", "F190")]
         for c, v in zip(range(5, 11), vals):
             self.tbl.item(r, c).setText(v)
-        cands = self.m.defs.candidates(t.txid, B.text(res.get("F110")))
+        cands = self.m.defs.candidates(t.txid, B.text(res.get("F110")), f188=B.text(res.get("F188")))
         best = cands[0] if cands else None
         self.tbl.item(r, 11).setText(best.label() if best else "-")
 
@@ -1172,7 +1172,8 @@ class DirectConfigTab(QWidget):
             return
         cands = self.m.defs.candidates(t.txid, B.text(self.ident.get("F110")),
                                        self.model.currentText() or None,
-                                       self.year.currentText() or None)
+                                       self.year.currentText() or None,
+                                       f188=B.text(self.ident.get("F188")))
         self._fill(cands)
 
     def do_search(self):

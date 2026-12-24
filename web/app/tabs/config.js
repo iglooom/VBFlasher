@@ -137,6 +137,7 @@ export function create(ctx) {
     const d = await ctx.compute('Suggest definitions', 'cfg_candidates', {
       txid: m.txid,
       f110: ident.F110 ?? ident.F111 ?? null,
+      f188: ident.F188 ?? null,              // own firmwares without F110 (GLFW-14C026: our IPC)
       model: model.value.trim() || null,
       year: year.value ? Number(year.value) : null,
     });

@@ -260,7 +260,7 @@ def _ident_full(t):
         return {"present": False, "dids": {}, "info": [], "definition": None}
     ids = _ident_text(raw)
     return {"present": True, "dids": ids, "info": info,
-            "definition": _definition_label(t.txid, ids["F110"])}
+            "definition": _definition_label(t.txid, ids["F110"], ids.get("F188"))}
 
 
 def op_ident(a):
@@ -272,10 +272,10 @@ def op_ident(a):
     return {"present": any(res.values()), "dids": _ident_text(res)}
 
 
-def _definition_label(txid, f110):
+def _definition_label(txid, f110, f188=None):
     if _defs is None or not _defs.ok:
         return None
-    cands = _defs.candidates(txid, f110)
+    cands = _defs.candidates(txid, f110, f188=f188)
     return cands[0].label() if cands else None
 
 
@@ -289,7 +289,8 @@ def op_scan(a):
         _emit({"kind": "scan", "txid": ev["txid"], "present": ev["present"],
                "dids": dids,
                "definition": _definition_label(ev["txid"],
-                                               (dids or {}).get("F110"))})
+                                               (dids or {}).get("F110"),
+                                               (dids or {}).get("F188"))})
 
     res = G.scan(lambda tx: _link(_target({"txid": tx}), "ident"), txids,
                  report=report, cancel=flag)
@@ -437,7 +438,7 @@ def op_cfg_candidates(a):
     txid = _get(a, "txid")
     return _mod_rows(_db().candidates(
         _int(txid, "txid", 0, 0x7FF) if txid is not None else None,
-        _get(a, "f110"), _get(a, "model"), _get(a, "year")))
+        _get(a, "f110"), _get(a, "model"), _get(a, "year"), _get(a, "f188")))
 
 
 def op_cfg_search(a):
