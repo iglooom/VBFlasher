@@ -430,8 +430,10 @@ export class MockUsbDevice {
 //   the host opens the port at the wrong baud rate.
 // --------------------------------------------------------------------------
 export class FakeStn {
-  constructor({ bus, baud = 500000, chip = 'STN1170 v5.10.1', elm = 'ELM327 v1.4b', maxMessage = 2046 } = {}) {
-    Object.assign(this, { bus, baud, chip, elm, maxMessage });
+  // unknown: command prefixes this firmware answers with '?' (older STN builds)
+  constructor({ bus, baud = 500000, chip = 'STN1170 v5.10.1', elm = 'ELM327 v1.4b', maxMessage = 2046,
+    unknown = [] } = {}) {
+    Object.assign(this, { bus, baud, chip, elm, maxMessage, unknown });
     this.out = [];                               // bytes waiting for the host
     this.line = '';
     this.last = '';
@@ -485,6 +487,7 @@ export class FakeStn {
     this.commands.push(cmd);
     const c = cmd.replace(/\s+/g, '').toUpperCase();
     if (this.badBaud) { this.emit('\x00\xff\x13\x7f'); return; }
+    if (this.unknown.some(u => c.startsWith(u))) return this.huh();
     if (c === 'AT') return this.ok();
     if (c === 'ATI') { this.say(this.elm); return this.prompt(); }
     if (c === 'ATZ') { this.reset(); this.say(this.elm); return this.prompt(); }

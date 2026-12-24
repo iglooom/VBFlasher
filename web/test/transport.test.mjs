@@ -244,6 +244,25 @@ test('STN reports a 4 KB message size for an STN2120', async () => {
   await s.stop();
 });
 
+test('STN accepts older firmware without STCTOR (ELS27, STN2120 v4.1.1 at 2 Mbaud)', async () => {
+  const { port, chip } = stnRig({
+    chip: { chip: 'STN2120 v4.1.1', baud: 2000000, maxMessage: 4094, unknown: ['STCTOR'] },
+    ecus: { BCM: { txid: 0x726, rxid: 0x72e, dids: { F188: 'Z'.repeat(100) } } },
+  });
+  const notes = [];
+  const s = new StnSerial(port, t => notes.push(t));
+  await s.probe();
+  assert.equal(s.baudRate, 2000000);
+  assert.equal(s.maxRequest, 4094);
+  assert.equal(chip.fcTimeouts, null);
+  assert.ok(notes.some(t => /has no STCTOR/.test(t)), notes.join('\n'));
+  await s.configure('HS-CAN', 0x726, 0x72e);
+  const t = new StnIsoTp(s);
+  await t.send(b('22F188'));
+  assert.equal(text((await t.recv(2000)).subarray(3)), 'Z'.repeat(100));
+  await s.stop();
+});
+
 test('STN sends a long request through l:/DATA> and receives a long reply', async () => {
   const { port, ecus, chip } = stnRig({
     ecus: { BCM: { txid: 0x726, rxid: 0x72e, dids: { F188: 'Y'.repeat(200) }, writable: ['DE10'] } },

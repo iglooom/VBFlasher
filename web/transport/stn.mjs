@@ -170,7 +170,14 @@ export class StnSerial {
     this.volts = await this.cmd('ATRV').catch(() => '');
     this.note(`${chip}, supply ${this.volts}, max request ${this.maxRequest} B`);
     for (const c of ['ATS0', 'ATH1', 'ATAL', 'ATAT0', 'STCSEGR 1', 'STCSEGT 1',
-      'STCFCPC', 'STCTOR 1000,1000']) await this.must(c);
+      'STCFCPC']) await this.must(c);
+    // Longer FC/CF timeouts only make rare FC RX TIMEOUTs rarer. Older
+    // firmware (an ELS27 with STN2120 v4.1.1) answers "?" and is still usable.
+    const tor = await this.cmd('STCTOR 1000,1000');
+    if (!/OK$/.test(tor)) {
+      this.note(`${chip} has no STCTOR (${tor || 'no reply'}); keeping the chip's flow-control timeouts, `
+        + 'so a long request may occasionally fail with FC RX TIMEOUT');
+    }
     return chip;
   }
 

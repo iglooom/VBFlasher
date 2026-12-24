@@ -127,7 +127,8 @@ the periodic keepalive.
 - 3000 single-frame reads: none lost, median 16.0 ms, p99 17.0 ms.
 - 3000 reads segmented in both directions (9-byte request, 105-byte reply): none lost, median 29.8 ms.
 - With the default flow-control timeout, 1 of 1500 segmented requests failed with `FC RX TIMEOUT`.
-  `STCTOR 1000,1000` is therefore part of the setup.
+  `STCTOR 1000,1000` is therefore part of the setup, but optional: an ELS27 with STN2120 firmware v4.1.1 answers
+  `?`, and the app then keeps the chip's own timeouts.
 - Requests up to 2045 bytes were sent as one segmented message (`l:<n>`, `DATA>`, hex, closing CR).
 - `STPX` accepts `t:` up to 32767 ms. For replies that may start with `0x78`, omit `r:1` and stop listening
   with a key press after the final reply; that costs about 13 ms per request.
