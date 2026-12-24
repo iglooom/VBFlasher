@@ -91,6 +91,40 @@ class Outbox {
   }
 }
 
+const sha256hex = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+  .map(b => b.toString(16).padStart(2, '0')).join('');
+
+/**
+ * The packed definitions database, checked against the sha256 the build
+ * published. Cache Storage matches URLs without their fragment, so the hash
+ * goes in the query: under `#sha` every build shared one entry and the
+ * previous build's file came back for the new hash. A cached copy that does
+ * not match is dropped and fetched again, and keeping a new build drops the
+ * older ones.
+ * @param {{want:string, store:Cache|null, fetchGz:()=>Promise<Uint8Array>,
+ *          sha256:((b:Uint8Array)=>Promise<string>)|null}} o
+ */
+export async function packedDefs({ want, store, fetchGz, sha256 }) {
+  const key = `defs.sqlite.gz?sha256=${want}`;
+  const hit = await store?.match(key);
+  if (hit) {
+    const gz = new Uint8Array(await hit.arrayBuffer());
+    if (!sha256 || !want || await sha256(gz) === want) return { gz, cached: true };
+    await store.delete(key);
+  }
+  const gz = await fetchGz();
+  const got = sha256 ? await sha256(gz) : '';
+  if (want && got && got !== want) {
+    throw new Error(`defs.sqlite.gz does not match its sha256 (${got.slice(0, 12)}... `
+      + `instead of ${want.slice(0, 12)}...); the build on this server is broken`);
+  }
+  if (store) {
+    for (const old of await store.keys()) await store.delete(old);
+    await store.put(key, new Response(gz));
+  }
+  return { gz, cached: false };
+}
+
 /** One line for the user, never a stack trace. */
 function errorText(e) {
   const raw = String(e?.message ?? e ?? 'failed');
@@ -268,21 +302,13 @@ export function createWorker(env = {}) {
       }
       const want = (new TextDecoder().decode(await readAny(DEFS_GZ_DIRS, 'defs.sqlite.gz.sha256')))
         .trim().split(/\s+/)[0].toLowerCase();
-      const key = `defs.sqlite.gz#${want}`;
-      const store = typeof caches === 'object' ? await caches.open('vbflasher-defs') : null;
-      const hit = await store?.match(key);
-      const cached = !!hit;
-      let gz = hit ? new Uint8Array(await hit.arrayBuffer())
-        : await readAny(DEFS_GZ_DIRS, 'defs.sqlite.gz');
-      if (globalThis.crypto?.subtle) {
-        const got = [...new Uint8Array(await crypto.subtle.digest('SHA-256', gz))]
-          .map(b => b.toString(16).padStart(2, '0')).join('');
-        if (want && got !== want) {
-          throw new Error(`defs.sqlite.gz does not match its sha256 (${got.slice(0, 12)}... `
-            + `instead of ${want.slice(0, 12)}...); the build on this server is broken`);
-        }
-      }
-      if (store && !hit) await store.put(key, new Response(gz));
+      const cs = env.caches !== undefined ? env.caches : (typeof caches === 'object' ? caches : null);
+      const { gz, cached } = await packedDefs({
+        want,
+        store: cs ? await cs.open('vbflasher-defs') : null,
+        fetchGz: () => readAny(DEFS_GZ_DIRS, 'defs.sqlite.gz'),
+        sha256: globalThis.crypto?.subtle ? sha256hex : null,
+      });
       // Unpack in slices so the page sees progress and `stop` still works.
       const total = gz.byteLength;
       let done = 0;
